@@ -5797,6 +5797,8 @@ def _md_wrap(inner, mark):
     lead, trail = inner[:len(inner) - len(inner.lstrip())], inner[len(inner.rstrip()):]
     if mark[0] == '*':    # a '*' at the edge would merge with the mark: '<b>*</b>' → '**\***'
         core = re.sub(r'^\*|(?<!\\)\*$', r'\\*', core)
+    if core.endswith('\\') and not core.endswith('\\\\'):
+        core += '\\'     # a backslash at the end would escape the mark: '<b>\</b>' → '**\\**'
     return f'{lead}{mark}{core}{mark}{trail}'
 
 
@@ -5850,6 +5852,8 @@ def markdown_for_html(note):
     [text](url), <del> → ~~, <mark> → ==, <hN> lines → headings, <p> lines → paragraphs; wrappers such as
     <span> and <small> dropped; unknown tags escaped; HTML tables → markdown tables. Leaves code, math,
     tables inside a table and tags without a markdown form (<sup>, <sub>, <u>, <br> in table cells) as they are."""
+    # A tag around a lone backslash ('<b>\\</b>' in an ASCII table) would read as an escaped '<'
+    note = re.sub(r'<(b|strong|i|em|code)>\\</\1>', lambda m: '`\\`' if m.group(1) == 'code' else '**\\\\**', note)
     note = ''.join(part if part.startswith(('```', '~~~')) else fold_spilled_rows(fix_nested_tables(part))
                    for part in re.split(r'(?ms)(^(?:```|~~~)[^\n]*\n.*?^(?:```|~~~)[ \t]*$)', note))
     out, pos = [], 0
@@ -6005,6 +6009,9 @@ def fold_spilled_rows(md):
         while i < len(lines):
             cells = _md_cells(lines[i])
             extra = [c for c in cells[width:] if c]
+            if i >= 2 and not any(cells):          # an empty row (a two-column page joined into one table)
+                i += 1
+                continue
             if (len(extra) >= 2 and i >= 2 and '<br>**' in cells[width - 1]
                     and all(_plain(c) in _plain(cells[width - 1]) for c in extra)):
                 out.append('\ue011| ' + ' | '.join(cells[:width]) + ' |')     # a copy of the list the cell has
