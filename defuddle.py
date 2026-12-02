@@ -5837,15 +5837,67 @@ def _html_to_md_text(text, in_table):
 def markdown_for_html(note):
     """HTML that markdown can write as markdown: <b>/<strong> → **, <i>/<em> → *, <code> → `…`, <a href> →
     [text](url), <del> → ~~, <mark> → ==, <hN> lines → headings, <p> lines → paragraphs; wrappers such as
-    <span> and <small> dropped; unknown tags escaped. Leaves code, math, HTML tables and tags without a
-    markdown form (<sup>, <sub>, <u>, <br> in table cells) as they are."""
+    <span> and <small> dropped; unknown tags escaped; HTML tables → markdown tables. Leaves code, math,
+    tables inside a table and tags without a markdown form (<sup>, <sub>, <u>, <br> in table cells) as they are."""
     out, pos = [], 0
     for keep in _MD_KEEP.finditer(note):
         out.append(_html_to_md_part(note[pos:keep.start()]))
-        out.append(keep.group())
+        block = keep.group()
+        if block[:6].lower() == '<table' and not note[note.rfind('\n', 0, keep.start()) + 1:keep.start()].strip():
+            block = _html_table_to_md(block)
+        out.append(block)
         pos = keep.end()
     out.append(_html_to_md_part(note[pos:]))
     return ''.join(out)
+
+
+def _html_cell_to_md(inner):
+    """A table cell's HTML as one line of markdown: paragraphs and list items split by <br>."""
+    inner = re.sub(r'</p>\s*<p\b[^>]*>|<br\s*/?>|</li>\s*', '<br>', inner, flags=re.I)
+    inner = re.sub(r'<li\b[^>]*>', '• ', inner, flags=re.I)
+    inner = re.sub(r'</?(?:p|ul|ol)\b[^>]*>', '', inner, flags=re.I)
+    inner = _html_to_md_text(re.sub(r'\s+', ' ', inner), True)
+    inner = re.sub(r'(?<!\\)\|', r'\\|', inner)
+    return re.sub(r'^(?:\s*<br>)+|(?:<br>\s*)+$', '', inner).strip()
+
+
+def _html_table_to_md(table):
+    """An HTML table as a markdown table. Merged cells are split: the text stays in the first cell, the
+    cells it covered are empty; header rows are joined per column ('Examples / Foreground'). A table
+    holding another table stays HTML; an empty one is dropped."""
+    if table.lower().count('<table') > 1:
+        return table
+    grid, head, carry = [], 0, {}     # carry: column → rows the cell above still covers
+    for tr in re.finditer(r'<tr\b[^>]*>([\s\S]*?)</tr>', table, re.I):
+        row, col = [], 0
+        cells = list(re.finditer(r'<(t[hd])\b([^>]*)>([\s\S]*?)</\1>', tr.group(1), re.I))
+        for cell in cells + [None]:
+            while carry.get(col, 0):
+                row.append(('', True))
+                carry[col] -= 1
+                col += 1
+            if cell is None:
+                break
+            span = lambda name: int(m.group(1)) if (m := re.search(rf'{name}="?(\d+)', cell.group(2), re.I)) else 1
+            text = _html_cell_to_md(cell.group(3))
+            is_th = cell.group(1).lower() == 'th'
+            for k in range(span('colspan')):
+                row.append((text if k == 0 or (is_th and not grid) else '', is_th))   # a header over columns names each
+                if span('rowspan') > 1:
+                    carry[col] = span('rowspan') - 1
+                col += 1
+        if head == len(grid) and row and all(is_th for _, is_th in row) and ('<thead' in table.lower() or not grid):
+            head += 1
+        grid.append([text for text, _ in row])
+    grid = [row for row in grid if any(row)]
+    if not grid:
+        return ''
+    width = max(map(len, grid))
+    grid = [row + [''] * (width - len(row)) for row in grid]
+    head = max(1, min(head, len(grid) - 1) if len(grid) > 1 else 1)
+    header = [' / '.join(dict.fromkeys(row[c] for row in grid[:head] if row[c])) for c in range(width)]
+    lines = [header, ['---'] * width] + grid[head:]
+    return '\n'.join('| ' + ' | '.join(row) + ' |' for row in lines)
 
 
 def _md_callout(m):
