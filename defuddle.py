@@ -5834,8 +5834,14 @@ def _md_unknown_tag(m):
 
 
 def _html_to_md_text(text, in_table):
-    if in_table:    # paragraphs in a cell: one line each
+    if in_table:    # paragraphs and list items in a cell: one line each
         text = re.sub(r'(?<=\S)\s*</p>\s*<p\b[^>]*>\s*(?=\S)', '<br>', text, flags=re.I)
+        text = re.sub(r'\s*<li\b[^>]*>\s*', '<br>• ', text, flags=re.I)
+        text = re.sub(r'\s*</li>\s*|\s*</?[uo]l\b[^>]*>\s*(?=\S)', ' ', text, flags=re.I)
+        text = re.sub(r'\s*</?[uo]l\b[^>]*>', '', text, flags=re.I)
+        text = re.sub(r'(?:\s*<br\s*/?>\s*){2,}', '<br>', text, flags=re.I)     # no empty lines in a cell
+        text = re.sub(r' +(?=<br>)|(?<=<br>) +', '', text)
+        text = re.sub(r'(?<=\|)\s*<br>(?=•)', ' ', text)     # a cell that starts with its list
     for _ in range(4):    # nested tags (<em><strong>…</strong></em>) take a round each
         before = text
         text = re.sub(r'<code\b[^>]*>([^\n]*?)</code>', lambda m: _md_code(m.group(1), in_table), text, flags=re.I)
@@ -5993,7 +5999,8 @@ def _listed_rows(rows, header):
     lines = [f'*{" – ".join(c for c in rows[0] if c)}*'] if header and rows else []
     for r in rows[1:] if header else rows:
         cells = [c for c in r if c]
-        lines.append(f'**{cells[0]}** – ' + ' – '.join(cells[1:]) if len(cells) > 1 else ''.join(cells))
+        key = cells[0] if re.fullmatch(r'\*\*[^*]+\*\*', cells[0]) else f'**{cells[0]}**'   # already bold or not
+        lines.append(f'{key} – ' + ' – '.join(cells[1:]) if len(cells) > 1 else ''.join(cells))
     return '<br>'.join(lines)
 
 
@@ -6038,7 +6045,7 @@ def fold_spilled_rows(md):
             i += 1 + n
         return '\n'.join(out)
     md = re.sub(r'(?m)^\|.*(?:\n\|.*)*', table, md)
-    return _trim_table_columns(md, every=True).replace('\ue011', '')
+    return _compact_tables(_trim_table_columns(md, every=True).replace('\ue011', ''))
 
 
 def _list_table_in_row(line, table):
@@ -6059,6 +6066,21 @@ def _list_table_in_row(line, table):
     if not flat:
         cells = cells[:k + 1] + cells[j:]
     return '| ' + ' | '.join(cells) + ' |', rows
+
+
+def _compact_tables(md):
+    """A table padded with long runs of spaces (one long cell pads the whole column) without its padding."""
+    def table(m):
+        if not re.search(r' {10,}\||-{12,}', m.group()):
+            return m.group()
+        out = []
+        for line in m.group().split('\n'):
+            cells = _md_cells(line)
+            if all(re.fullmatch(r':?-+:?', c) for c in cells if c):
+                cells = [(':' if c.startswith(':') else '') + '---' + (':' if c.endswith(':') and len(c) > 1 else '') for c in cells]
+            out.append('| ' + ' | '.join(cells) + ' |')
+        return '\n'.join(out)
+    return re.sub(r'(?m)^\|.*(?:\n\|.*)*', table, md)
 
 
 def _trim_table_columns(md, every=False):
