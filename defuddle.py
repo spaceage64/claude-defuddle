@@ -5778,14 +5778,14 @@ _INLINE_MD = [(re.compile(rf'<(b|strong)\b[^>]*>{_SPAN}</\1>', re.I), '**'),
               (re.compile(rf'<(del|s|strike)\b[^>]*>{_SPAN}</\1>', re.I), '~~'),
               (re.compile(rf'<(mark)\b[^>]*>{_SPAN}</\1>', re.I), '==')]
 # Tags markdown has no form for: kept as HTML (Obsidian renders them)
-_HTML_KEEP = {'br', 'sup', 'sub', 'u', 'ins', 'kbd', 'img', 'video', 'audio', 'iframe', 'source', 'details',
+_HTML_KEEP = {'br', 'sup', 'sub', 'u', 'ins', 'kbd', 'code', 'img', 'video', 'audio', 'iframe', 'source', 'details',
               'summary', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'col', 'colgroup', 'caption',
               'abbr', 'q', 'figure', 'figcaption', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'blockquote', 'pre', 'hr'}
 # Tags without meaning in a note: dropped, their text kept
 _HTML_DROP = {'span', 'small', 'big', 'font', 'div', 'center', 'section', 'article', 'header', 'footer', 'main',
               'nav', 'aside', 'tt', 'var', 'wbr', 'nobr', 'tabs',
               'form', 'input', 'button', 'select', 'option', 'textarea', 'label',   # a page's form fields
-              'p', 'a', 'b', 'strong', 'i', 'em', 'cite', 'code', 'del', 's', 'strike', 'mark',   # left unpaired
+              'p', 'a', 'b', 'strong', 'i', 'em', 'cite', 'del', 's', 'strike', 'mark',   # left unpaired
               'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
 
 
@@ -5806,8 +5806,9 @@ def _md_code(inner, in_table):
     text = html.unescape(re.sub(r'<[^>]+>', '', inner))
     tick = '``' if '`' in text else '`'
     pad = ' ' if tick == '``' else ''
-    code = f'{tick}{pad}{text}{pad}{tick}'
-    return code.replace('|', r'\|') if in_table else code
+    if in_table and '|' in text:     # Obsidian shows '\|' inside code in a table: only HTML can write it
+        return '<code>' + html.escape(text).replace('|', '&#124;') + '</code>'
+    return f'{tick}{pad}{text}{pad}{tick}'
 
 
 def _md_link(m):
@@ -5844,7 +5845,7 @@ def _html_to_md_text(text, in_table):
         text = re.sub(r'(?<=\|)\s*<br>(?=•)', ' ', text)     # a cell that starts with its list
     for _ in range(4):    # nested tags (<em><strong>…</strong></em>) take a round each
         before = text
-        text = re.sub(r'<code\b[^>]*>([^\n]*?)</code>', lambda m: _md_code(m.group(1), in_table), text, flags=re.I)
+        text = re.sub(r'<code\b[^>]*>((?:(?!&#124;)[^\n])*?)</code>', lambda m: _md_code(m.group(1), in_table), text, flags=re.I)
         for rx, mark in _INLINE_MD:
             text = rx.sub(lambda m: _md_wrap(m.group(2), mark), text)
         text = re.sub(rf'<a\b[^>]*?(?:\bhref="([^"]*)"[^>]*)?>{_SPAN}</a>', _md_link, text, flags=re.I)
@@ -6045,7 +6046,7 @@ def fold_spilled_rows(md):
             i += 1 + n
         return '\n'.join(out)
     md = re.sub(r'(?m)^\|.*(?:\n\|.*)*', table, md)
-    return _compact_tables(_trim_table_columns(md, every=True).replace('\ue011', ''))
+    return _compact_tables(_stacked_headers(_trim_table_columns(md, every=True).replace('\ue011', '')))
 
 
 def _list_table_in_row(line, table):
@@ -6066,6 +6067,43 @@ def _list_table_in_row(line, table):
     if not flat:
         cells = cells[:k + 1] + cells[j:]
     return '| ' + ' | '.join(cells) + ' |', rows
+
+
+def _stacked_headers(md):
+    """A table whose header marker wrote over several rows: a group header ('TTE Field', '', 'Sales Condition
+    Field', '') with the column names in the rows under it. Only rows that start empty, hold short labels and
+    fill header cells that were empty count as header rows; they are joined per column ('TTE Field /
+    611 Exemption / Level 1'), a group label only in the column marker put it in. Separator lines anywhere else than under the header go (they show as dashes)."""
+    def table(m):
+        lines = m.group().split('\n')
+        sep = lambda l: all(re.fullmatch(r':?-{3,}:?', c) for c in _md_cells(l) if c) and '-' in l
+        if len(lines) < 3 or not sep(lines[1]):
+            return m.group()
+        lines = lines[:2] + [l for l in lines[2:] if not sep(l)]
+        head = _md_cells(lines[0])
+        gaps = {n for n, c in enumerate(head) if not c and any(head[:n])}
+        stacked, k = [], 2
+        while k < len(lines) and gaps:
+            cells = _md_cells(lines[k])
+            filled = {n for n, c in enumerate(cells) if c}
+            words = [c for c in cells if c and re.search(r'[A-Za-z]{3,}', re.sub(r'\$[^$]*\$', '', c))]
+            if (cells[0] or not filled & gaps or any(len(c) > 40 or '<br>' in c for c in cells)
+                    or len(words) * 2 < len(filled)                    # labels, not numbers or formulas
+                    or any(re.match(r'\*\*[^*]{1,4}\*\*(?:\s|$)', c) for c in cells)):   # a bold code is data
+                break
+            stacked.append(cells)
+            k += 1
+        if not stacked:
+            return '\n'.join(lines)
+        width = max(len(head), *(len(r) for r in stacked))
+        names = []                # a group label stays where marker put it: it centres it, so its span is unknown
+        for n in range(width):
+            label = head[n] if n < len(head) else ''
+            below = [r[n] for r in stacked if n < len(r) and r[n]]
+            names.append(' / '.join(dict.fromkeys(p for p in [label] + below if p)))
+        sep_row = '| ' + ' | '.join(['---'] * width) + ' |'
+        return '\n'.join(['| ' + ' | '.join(names) + ' |', sep_row] + lines[k:])
+    return re.sub(r'(?m)^\|.*(?:\n\|.*)*', table, md)
 
 
 def _compact_tables(md):
