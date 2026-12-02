@@ -18,6 +18,7 @@ BROWSER_UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.3
 
 import io
 import functools
+import itertools
 import threading
 if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(encoding='utf-8')
@@ -5757,6 +5758,114 @@ def _strip_html_preserve_math(text):
             i += 1
     return ''.join(result)
 
+# Text Obsidian shows as is: frontmatter, code, math, autolinks, escaped '\<', HTML tables and <pre> blocks
+# (markdown inside an HTML block isn't rendered, and tables with merged cells have no markdown form)
+_MD_KEEP = re.compile(r'\A---\n[\s\S]*?\n---\n|^(```|~~~)[^\n]*\n[\s\S]*?^\1[ \t]*$|`[^`\n]+`|\$\$[\s\S]*?\$\$'
+                      r'|\$[^$\n]+\$|<(?:https?|ftp)://[^\s<>]+>|<mailto:[^\s<>]+>|\\<'
+                      r'|<table\b[\s\S]*?</table>|<pre\b[\s\S]*?</pre>', re.M | re.I)
+_SPAN = r'((?:(?!\n\s*\n)[\s\S])*?)'    # tag content: within one paragraph
+_INLINE_MD = [(re.compile(rf'<(b|strong)\b[^>]*>{_SPAN}</\1>', re.I), '**'),
+              (re.compile(rf'<(i|em|cite)\b[^>]*>{_SPAN}</\1>', re.I), '*'),
+              (re.compile(rf'<(del|s|strike)\b[^>]*>{_SPAN}</\1>', re.I), '~~'),
+              (re.compile(rf'<(mark)\b[^>]*>{_SPAN}</\1>', re.I), '==')]
+# Tags markdown has no form for: kept as HTML (Obsidian renders them)
+_HTML_KEEP = {'br', 'sup', 'sub', 'u', 'ins', 'kbd', 'img', 'video', 'audio', 'iframe', 'source', 'details',
+              'summary', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'col', 'colgroup', 'caption',
+              'abbr', 'q', 'figure', 'figcaption', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'blockquote', 'pre', 'hr'}
+# Tags without meaning in a note: dropped, their text kept
+_HTML_DROP = {'span', 'small', 'big', 'font', 'div', 'center', 'section', 'article', 'header', 'footer', 'main',
+              'nav', 'aside', 'tt', 'var', 'wbr', 'nobr', 'tabs',
+              'form', 'input', 'button', 'select', 'option', 'textarea', 'label',   # a page's form fields
+              'p', 'a', 'b', 'strong', 'i', 'em', 'cite', 'code', 'del', 's', 'strike', 'mark',   # left unpaired
+              'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
+
+
+def _md_wrap(inner, mark):
+    """inner wrapped in mark (**, *, ~~, ==), with edge spaces moved outside: '<b>Note: </b>' → '**Note:** '."""
+    core = inner.strip()
+    if not core:
+        return inner
+    lead, trail = inner[:len(inner) - len(inner.lstrip())], inner[len(inner.rstrip()):]
+    if mark[0] == '*':    # a '*' at the edge would merge with the mark: '<b>*</b>' → '**\***'
+        core = re.sub(r'^\*|(?<!\\)\*$', r'\\*', core)
+    return f'{lead}{mark}{core}{mark}{trail}'
+
+
+def _md_code(inner, in_table):
+    text = html.unescape(re.sub(r'<[^>]+>', '', inner))
+    tick = '``' if '`' in text else '`'
+    pad = ' ' if tick == '``' else ''
+    code = f'{tick}{pad}{text}{pad}{tick}'
+    return code.replace('|', r'\|') if in_table else code
+
+
+def _md_link(m):
+    href, text = html.unescape(m.group(1) or ''), m.group(2)
+    if not text.strip():
+        return ''
+    if not re.match(r'(?:https?|ftp|mailto):', href):    # '#', relative and script links don't work in a note
+        return text
+    return f'[{text}]({href.replace(" ", "%20").replace(")", "%29")})'
+
+
+def _md_unknown_tag(m):
+    """A tag no browser knows (<figi>, <recur>, <space>): Obsidian would hide it and the text after it,
+    so it is escaped. Docusaurus <TabItem label="Python"> becomes a bold label, <Tabs> goes."""
+    name = m.group(2).lower()
+    if name in _HTML_KEEP:
+        return m.group()
+    if name in _HTML_DROP:
+        return ''
+    if name == 'tabitem':
+        label = re.search(r'\blabel="([^"]*)"', m.group())
+        return f'**{label.group(1)}**' if label and not m.group(1) else ''
+    return '\\' + m.group()
+
+
+def _html_to_md_text(text, in_table):
+    for _ in range(4):    # nested tags (<em><strong>…</strong></em>) take a round each
+        before = text
+        text = re.sub(r'<code\b[^>]*>([^\n]*?)</code>', lambda m: _md_code(m.group(1), in_table), text, flags=re.I)
+        for rx, mark in _INLINE_MD:
+            text = rx.sub(lambda m: _md_wrap(m.group(2), mark), text)
+        text = re.sub(rf'<a\b[^>]*?(?:\bhref="([^"]*)"[^>]*)?>{_SPAN}</a>', _md_link, text, flags=re.I)
+        if text == before:
+            break
+    return re.sub(r'<(/?)([a-zA-Z][\w-]*)\b[^<>\n]*>', _md_unknown_tag, text)
+
+
+def markdown_for_html(note):
+    """HTML that markdown can write as markdown: <b>/<strong> → **, <i>/<em> → *, <code> → `…`, <a href> →
+    [text](url), <del> → ~~, <mark> → ==, <hN> lines → headings, <p> lines → paragraphs; wrappers such as
+    <span> and <small> dropped; unknown tags escaped. Leaves code, math, HTML tables and tags without a
+    markdown form (<sup>, <sub>, <u>, <br> in table cells) as they are."""
+    out, pos = [], 0
+    for keep in _MD_KEEP.finditer(note):
+        out.append(_html_to_md_part(note[pos:keep.start()]))
+        out.append(keep.group())
+        pos = keep.end()
+    out.append(_html_to_md_part(note[pos:]))
+    return ''.join(out)
+
+
+def _md_callout(m):
+    """<Callout dataType="warning">…</Callout> (Notion, ReadMe) as an Obsidian callout."""
+    kind = re.search(r'(?:dataType|type|theme)\W+(\w+)', m.group(1))
+    kind = kind.group(1).lower() if kind and kind.group(1).lower() != 'default' else 'note'
+    body = re.sub(r'\n{3,}', '\n\n', m.group(2).strip())
+    return f'> [!{kind}]\n' + '\n'.join(f'> {line}'.rstrip() for line in body.split('\n'))
+
+
+def _html_to_md_part(text):
+    text = re.sub(r'^([ \t]*)<h([1-6])\b[^>]*>(.*?)</h\2>[ \t]*$', lambda m: f'{m.group(1)}{"#" * int(m.group(2))} {m.group(3).strip()}',
+                  text, flags=re.M | re.I)
+    text = re.sub(r'^[ \t]*<p\b[^>]*>(.*?)</p>[ \t]*$', r'\1\n', text, flags=re.M | re.I)
+    text = re.sub(r'^[ \t]*<Callout\b([^>]*)>\s*\n([\s\S]*?)\n[ \t]*</Callout>[ \t]*$', _md_callout, text, flags=re.M)
+    # markdown table rows on their own ('|' in code must be escaped there), other text in runs
+    runs = itertools.groupby(text.splitlines(keepends=True), key=lambda line: line.lstrip(' >').startswith('|'))
+    return ''.join(_html_to_md_text(''.join(lines), in_table) for in_table, lines in runs)
+
+
 FULLTEXT_MIN_WORDS = 1500   # a web page counts as a document's full text from this length on
 
 # Links to a document's own full text on its landing page: "HTML", "Full text", "Plain Text"…
@@ -8675,7 +8784,7 @@ def save_note(note, args, subdir, filename, images_dict=None, source_url=None, f
         note = download_images(note, save_dir, filename, images_dict=images_dict, source_url=source_url)
     if finish:
         note = finish(note, save_dir, filename)
-    note = label_lists(drop_empty_quotes(fix_reference_list(_dedup_note_tags(note))))
+    note = label_lists(drop_empty_quotes(fix_reference_list(_dedup_note_tags(markdown_for_html(note)))))
     with open(os.path.join(save_dir, f'{filename}.md'), 'w', encoding='utf-8') as f:
         f.write(note)
     print(f'Saved to {format_saved_path(args.category, args.project, subdir, filename)}')
