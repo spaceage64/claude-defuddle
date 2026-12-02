@@ -4511,6 +4511,9 @@ def repair_split_code(md, pdf_path):
 _CONTINUED = re.compile(r'(?i)^\W*(?:(?:table|exhibit)\s+[\w.]+\W*)?(?:continued|continues|cont(?:\'?d|’d)?\.?)\W*$')
 
 
+_FOOTNOTE_LINE = re.compile(r'^\s*(?:<sup>\d{1,3}</sup>|\[\^\w+\]:?|\d{1,3}\s)\s*\S')
+
+
 def merge_split_tables(md):
     """Join a table split over pages: the next table follows with only blank lines, a --- divider and at
     most one '(continued)' line in between, has as many columns, and repeats the header, starts with a
@@ -4549,13 +4552,16 @@ def _merge_split_tables_once(md):
             while start > 0 and is_row(out[start - 1]):
                 start -= 1
             table = out[start:]
-            j, glue, continued = i + 1, [], False
+            j, glue, continued, footnotes = i + 1, [], False, []
             while j < len(lines) and len(glue) <= 6 and not is_row(lines[j]):
                 if lines[j].strip() in ('', '---'):
                     glue.append(lines[j])
                 elif _CONTINUED.match(lines[j].strip()) and not continued:
                     continued = True
                     glue.append(lines[j])
+                elif _FOOTNOTE_LINE.match(lines[j]) or footnotes and not lines[j].lstrip().startswith('#'):
+                    footnotes.append(lines[j])           # the page's footnote (and its next paragraph): a page
+                    glue.append(lines[j])                # break; it goes below the joined table
                 else:
                     break
                 j += 1
@@ -4586,13 +4592,16 @@ def _merge_split_tables_once(md):
                 # Its 'header' is shaped like the first table's rows (e.g. a name, then numbers), not its header
                 shape = lambda row: ['' if not c else 'n' if numeric([c]) else 't' for c in row]
                 like_rows = shape(head2) == shape(cells(table[-1])) != shape(head1)
-                if same or like_rows or numeric(head2) and not numeric(head1) or continued:
+                if same or like_rows or numeric(head2) and not numeric(head1) or continued or footnotes:
                     rows = [] if same else [lines[j]]            # its 'header' is a data row
                     k = j + 2
                     while k < len(lines) and is_row(lines[k]):
                         rows.append(lines[k])
                         k += 1
                     out += rows
+                    out[start:] = [r for n, r in enumerate(out[start:]) if not (n and is_sep(r) and is_sep(out[start + n - 1]))]
+                    if footnotes:
+                        lines[k:k] = [''] + footnotes
                     merged += 1
                     i = k
                     continue
@@ -5823,6 +5832,8 @@ def _md_unknown_tag(m):
 
 
 def _html_to_md_text(text, in_table):
+    if in_table:    # paragraphs in a cell: one line each
+        text = re.sub(r'(?<=\S)\s*</p>\s*<p\b[^>]*>\s*(?=\S)', '<br>', text, flags=re.I)
     for _ in range(4):    # nested tags (<em><strong>…</strong></em>) take a round each
         before = text
         text = re.sub(r'<code\b[^>]*>([^\n]*?)</code>', lambda m: _md_code(m.group(1), in_table), text, flags=re.I)
@@ -5839,6 +5850,8 @@ def markdown_for_html(note):
     [text](url), <del> → ~~, <mark> → ==, <hN> lines → headings, <p> lines → paragraphs; wrappers such as
     <span> and <small> dropped; unknown tags escaped; HTML tables → markdown tables. Leaves code, math,
     tables inside a table and tags without a markdown form (<sup>, <sub>, <u>, <br> in table cells) as they are."""
+    note = ''.join(part if part.startswith(('```', '~~~')) else fold_spilled_rows(fix_nested_tables(part))
+                   for part in re.split(r'(?ms)(^(?:```|~~~)[^\n]*\n.*?^(?:```|~~~)[ \t]*$)', note))
     out, pos = [], 0
     for keep in _MD_KEEP.finditer(note):
         out.append(_html_to_md_part(note[pos:keep.start()]))
@@ -5849,6 +5862,213 @@ def markdown_for_html(note):
         pos = keep.end()
     out.append(_html_to_md_part(note[pos:]))
     return ''.join(out)
+
+
+_CONTENTS_HEADING = re.compile(r'^(#{1,6})[ \t]+\**[ \t]*(table[ \t]+of[ \t]+contents|contents|list[ \t]+of[ \t]+(?:tables|figures))'
+                               r'[ \t]*\**[ \t]*$', re.I | re.M)
+_DOT_LEADER = re.compile(r'(?:\.[ \t]?){4,}|…{2,}')
+_PAGE_NUMBER = re.compile(r'\d{1,4}|[ivxlc]{1,7}|inside (?:front|back) cover', re.I)
+
+
+def _contents_entry(line):
+    """True for a line of a printed table of contents: a dot leader, or a table row ending in a page number."""
+    line = line.strip().lstrip('>').strip()
+    if _DOT_LEADER.search(line):
+        return True
+    if line.startswith('|'):
+        cells = [re.sub(r'[*\s.]+$|^[*\s]+', '', c) for c in _md_cells(line)]
+        cells = [c for c in cells if c]
+        # the page number in its own cell, or glued on ('Text Editor .<br>56')
+        return bool(cells) and bool(_PAGE_NUMBER.fullmatch(cells[-1]) or re.search(r'(?:\s\.|<br>)\s*\d{1,4}$', cells[-1]))
+    return False
+
+
+def drop_printed_contents(md):
+    """Remove the document's printed table of contents (and lists of tables and figures): the note has its
+    own Index. A section under a Contents heading goes when most of its lines are entries (a page number
+    or dot leader) and none links into the note (a contents someone made by hand stays); a table without
+    such a heading only when most of its rows have dot leaders. The Index loses its link to the heading."""
+    gone = []
+
+    def section(m):
+        """The contents right under the heading: its table (or run of dot-leader lines), not what follows."""
+        body = m.group(3)
+        if '[[' in body:
+            return m.group()
+        lines = body.split('\n')
+        k = 0
+        while k < len(lines) and re.fullmatch(r'\s*(?:---|\**page\**)?\s*', lines[k], re.I):
+            k += 1
+        def block(start):
+            """The table or entry lines from start, and whether they read as contents."""
+            end = start
+            while end < len(lines) and lines[end].strip() and (lines[end].lstrip().startswith('|') or _contents_entry(lines[end])):
+                end += 1
+            rows = [l for l in lines[start:end] if not re.fullmatch(r'\s*\|[\s|:-]*', l)]
+            return end, rows, bool(rows) and sum(map(_contents_entry, rows)) >= 0.7 * len(rows)
+        end, entries, is_contents = block(k)
+        if entries and not is_contents:
+            return m.group()
+        while entries:                             # more pieces after a page break
+            nxt = end
+            while nxt < len(lines) and not lines[nxt].strip():
+                nxt += 1
+            more_end, more, more_contents = block(nxt)
+            if not (more and more_contents):
+                break
+            end = more_end
+        if not entries and ''.join(lines[k:]).strip():
+            return m.group()                       # a heading named Contents over other text
+        gone.append(m.group(1).lstrip('#').strip(' \t*'))
+        return '\n'.join(lines[end:]).lstrip('\n')
+    md = re.sub(r'^((#{1,6})[ \t]+.*)\n([\s\S]*?)(?=^#{1,6}[ \t]|\Z)',
+                lambda m: section(m) if _CONTENTS_HEADING.fullmatch(m.group(1)) else m.group(), md, flags=re.M)
+
+    def table(m):
+        rows = [l for l in m.group().split('\n') if not re.fullmatch(r'\s*\|[\s|:-]*', l)]
+        dotted = sum(bool(_DOT_LEADER.search(r)) for r in rows)
+        return '' if len(rows) >= 3 and '[[' not in m.group() and dotted >= 0.7 * len(rows) else m.group()
+    md = re.sub(r'(?m)^[ \t]*\|.*(?:\n[ \t]*\|.*)*\n?', table, md)
+    for title in gone:     # its line in the Index callout
+        md = re.sub(rf'^>?[ \t]*-[ \t]+\[\[#\**{re.escape(clean_heading_text(title))}\**(?:\|[^\]]*)?\]\][ \t]*\n', '', md, flags=re.M | re.I)
+    return md
+
+
+_TABLE_IN_CELL = re.compile(r'<table\b[\s\S]*?</table>', re.I)
+
+
+def _md_cells(row):
+    """A markdown table row's cells (the outer pipes left out; '\\|' stays inside its cell)."""
+    return [c.strip() for c in re.split(r'(?<!\\)\|', row.strip().strip('|'))]
+
+
+def _plain(text):
+    return re.sub(r'\W+', '', re.sub(r'<[^>]+>|\*+', '', text)).lower()
+
+
+def fix_nested_tables(md):
+    """Tables inside a markdown table cell (marker writes a field's code list so). Marker writes each one
+    three times: as HTML in the cell, as extra cells after it, and as loose rows below. It becomes lines in
+    the cell ('**A** – No change…'), the copies are removed and so are the columns only they used. A table
+    inside such a table becomes lines first; stray table tags left by a broken conversion are dropped."""
+    lines, out, i = md.split('\n'), [], 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if not (line.lstrip().startswith('|') and _TABLE_IN_CELL.search(line)):
+            out.append(line)
+            continue
+        while (deep := re.search(r'(<table\b[^>]*>(?:(?!</?table\b)[\s\S])*)(<table\b(?:(?!<table\b)[\s\S])*?</table>)', line, re.I)):
+            rows = _html_table_rows(deep.group(2))
+            line = line[:deep.start(2)] + '<br>'.join(' – '.join(c for c in r if c) for r in rows) + line[deep.end(2):]
+        copies = []
+        while (table := _TABLE_IN_CELL.search(line)):
+            line, rows = _list_table_in_row(line, table)
+            copies += [[_plain(c) for c in r if _plain(c)] for r in rows]
+        line = re.sub(r'</t[dh]>\s*</tr>\s*<tr\b[^>]*>\s*<t[dh]\b[^>]*>', '<br>', line, flags=re.I)
+        line = re.sub(r'</?(?:table|thead|tbody|tr|td|th)\b[^>]*>', '', line, flags=re.I)
+        out.append('\ue011' + line)     # marks the table for _trim_table_columns
+        # the copies as loose rows below
+        while i < len(lines) and lines[i].lstrip().startswith('|') and copies:
+            if [_plain(c) for c in _md_cells(lines[i]) if _plain(c)] != copies[0]:
+                break
+            copies.pop(0)
+            i += 1
+    md = '\n'.join(out)
+    return _trim_table_columns(md).replace('\ue011', '') if '\ue011' in md else md
+
+
+def _html_table_rows(table):
+    rows = [[_html_cell_to_md(c.group(2)) for c in re.finditer(r'<(t[hd])\b[^>]*>([\s\S]*?)</\1>', tr.group(1), re.I)]
+            for tr in re.finditer(r'<tr\b[^>]*>([\s\S]*?)</tr>', table, re.I)]
+    return [r for r in rows if any(r)]
+
+
+def _listed_rows(rows, header):
+    """A small table as lines for one cell: '*Code – Value*', then '**A** – No change…'."""
+    lines = [f'*{" – ".join(c for c in rows[0] if c)}*'] if header and rows else []
+    for r in rows[1:] if header else rows:
+        cells = [c for c in r if c]
+        lines.append(f'**{cells[0]}** – ' + ' – '.join(cells[1:]) if len(cells) > 1 else ''.join(cells))
+    return '<br>'.join(lines)
+
+
+def fold_spilled_rows(md):
+    """A field's code list that marker spilled into extra cells of the row (wider than the table's header),
+    with the same list again as loose rows below: the list goes into the row's last column as lines and
+    the loose rows go. Only when the rows below confirm it, so a table whose header is just short stays."""
+    def table(m):
+        lines = m.group().split('\n')
+        head = _md_cells(lines[0])
+        width = max((n for n, c in enumerate(head) if c), default=0) + 1     # its named columns
+        out, i = [], 0
+        while i < len(lines):
+            cells = _md_cells(lines[i])
+            extra = [c for c in cells[width:] if c]
+            if (len(extra) >= 2 and i >= 2 and '<br>**' in cells[width - 1]
+                    and all(_plain(c) in _plain(cells[width - 1]) for c in extra)):
+                out.append('\ue011| ' + ' | '.join(cells[:width]) + ' |')     # a copy of the list the cell has
+                i += 1
+                continue
+            if i < 2 or not extra:
+                out.append(lines[i])
+                i += 1
+                continue
+            below = [[c for c in _md_cells(l) if c] for l in lines[i + 1:]]
+            w = len(below[0]) if below and below[0] else 0
+            chunks = [extra[k:k + w] for k in range(0, len(extra), w)] if w else []
+            n = 0
+            while n < len(chunks) and n < len(below) and [_plain(c) for c in below[n]] == [_plain(c) for c in chunks[n]]:
+                n += 1
+            if not chunks or n < min(2, len(chunks)):
+                out.append(lines[i])
+                i += 1
+                continue
+            last = cells[width - 1]
+            listed = _listed_rows(chunks, True)
+            cells = cells[:width - 1] + ['<br>'.join(p for p in (re.sub(r'(?:<br>)+$', '', last), listed) if p)]
+            out.append('\ue011| ' + ' | '.join(cells) + ' |')
+            i += 1 + n
+        return '\n'.join(out)
+    md = re.sub(r'(?m)^\|.*(?:\n\|.*)*', table, md)
+    return _trim_table_columns(md, every=True).replace('\ue011', '')
+
+
+def _list_table_in_row(line, table):
+    """The row with this table written as lines in its cell and the copy in the cells after it removed."""
+    rows = _html_table_rows(table.group())
+    listed = _listed_rows(rows, '<th' in table.group().lower())
+    placeholder = '\ue010'
+    cells = _md_cells(line[:table.start()] + placeholder + line[table.end():])
+    k = next(n for n, c in enumerate(cells) if placeholder in c)
+    before, after = cells[k].split(placeholder, 1)
+    cells[k] = '<br>'.join(p for p in (_html_cell_to_md(before), listed, _html_cell_to_md(after)) if p)
+    flat = [_plain(c) for r in rows for c in r if _plain(c)]
+    j = k + 1
+    while flat and j < len(cells) and (_plain(cells[j]) == flat[0] or not cells[j]):
+        if cells[j]:
+            flat.pop(0)
+        j += 1
+    if not flat:
+        cells = cells[:k + 1] + cells[j:]
+    return '| ' + ' | '.join(cells) + ' |', rows
+
+
+def _trim_table_columns(md, every=False):
+    """Drop the columns no row uses: in the tables fix_nested_tables marked, or (every) in any table with
+    a separator row, where marker left a header of empty columns."""
+    def table(m):
+        if '\ue011' not in m.group() and not (every and re.search(r'(?m)^\ue011?\|\s*:?-{3,}', m.group())):
+            return m.group()
+        rows = [_md_cells(l.replace('\ue011', '')) for l in m.group().split('\n')]
+        sep = [n for n, r in enumerate(rows) if all(re.fullmatch(r':?-{3,}:?', c) for c in r if c)]
+        used = max((max((n for n, c in enumerate(r) if c), default=0) for k, r in enumerate(rows) if k not in sep), default=0) + 1
+        if all(len(r) <= used for r in rows):
+            return m.group()
+        if '\ue011' not in m.group() and len(rows[0]) - used < 2:    # not marker's run of empty columns
+            return m.group()
+        return '\n'.join('| ' + ' | '.join((r + [''] * used)[:used]) + ' |' for r in rows)
+    return re.sub(r'(?m)^\ue011?\|.*(?:\n\ue011?\|.*)*', table, md)
 
 
 def _html_cell_to_md(inner):
@@ -6494,7 +6714,7 @@ def build_paper(url, project, created, pdf_file=None, converted=None):
         content = re.sub(r'\[(' + _keys_pat + r')([\s,][^\]]+)?\]', _replace_cite, content)
 
     # Build TOC from headings after abstract only, insert before first post-abstract section
-    content = link_safe_headings(content)
+    content = link_safe_headings(drop_printed_contents(content))
     abstract_end_m = re.search(r'#{1,4}\s+\*{0,3}Abstract\*{0,3}[^\n]*\n', content, re.IGNORECASE)
     toc_source = content[abstract_end_m.end():] if abstract_end_m else content
     toc = build_index(toc_source, min_level=1)
@@ -9064,6 +9284,8 @@ def save_pdf(url, args):
         print_note(note)
         return
     note, book = as_book(note, args, None if meta.get('pdf') else url, meta)
+    if not book:
+        note = drop_printed_contents(note)        # a book gets a linked contents table instead
     paper = args.as_type == 'paper'               # --as paper without a DOI: a paper all the same
     filename = book_filename(args, note) if book or paper else (args.filename or generate_filename(meta.get('title', '')))
     subdir = 'books' if book else 'papers' if paper else 'docs'
