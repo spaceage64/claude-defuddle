@@ -61,7 +61,7 @@ INTERNET_ARCHIVE_API_KEY = ''   # 'access:secret' for Save Page Now (https://arc
 VAULT_PATH = ''
 # ║                                                                              ║
 # ║  Save folder — notes are saved in {vault}/{project}/{SAVE_SUBFOLDER}/.       ║
-# ║  '' sorts them by type instead: docs/, papers/ and transcripts/.             ║
+# ║  '' sorts them by type instead: docs/, papers/, rfcs/ and transcripts/.      ║
 SAVE_SUBFOLDER = 'defuddle'
 # ║                                                                              ║
 # ║  Source feature flags — set False to treat that type as a generic article    ║
@@ -6334,6 +6334,33 @@ def _rfc_grid_table(lines):
     return grid_table(lines, escape=_rfc_md_escape)
 
 
+def _rfc_front(left, right):
+    """An RFC's header: the left column (series, number, category, ISSN) one entry per line, then
+    the right one (authors, organisations, date) comma separated."""
+    text = '\n'.join(_rfc_md_escape(l) for l in left)
+    return text + ('\n\n' + _rfc_md_escape(', '.join(right)) if right else '')
+
+
+def _rfc_v3_front(page):
+    """The header of a newer RFC from its identifiers list, as _rfc_front."""
+    dl = re.search(r'<dl id="identifiers">(.*?)</dl>', page, re.S)
+    if not dl:
+        return ''
+    clean = lambda t: re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', t))).strip()
+    left, right, published = [], [], ''
+    for label, value in re.findall(r'<dt[^>]*>(.*?)</dt>\s*<dd[^>]*>(.*?)</dd>', dl.group(1), re.S):
+        label = clean(label).rstrip(':')
+        if label == 'Authors':
+            right += [clean(t) for t in re.findall(r'<div class="(?:author-name|org)">(.*?)</div>', value, re.S) if clean(t)]
+        elif label == 'Published':
+            published = clean(value)
+        elif label == 'Stream':
+            left.append(clean(value))
+        else:
+            left.append(f'{"Request for Comments" if label == "RFC" else label}: {clean(value)}')
+    return _rfc_front(left, right + ([published] if published else []))
+
+
 def _rfc_text_markdown(page, number):
     """Markdown from an older RFC's HTML (the text version in <pre> blocks)."""
     text = '\n'.join(re.findall(r'<pre[^>]*>(.*?)</pre>', page, re.S))
@@ -6423,7 +6450,12 @@ def _rfc_text_markdown(page, number):
     if front:
         while front and not front[-1].strip():
             front.pop()
-        out.append('```text\n' + '\n'.join(visible(l) for l in front) + '\n```')
+        left, right = [], []                          # the header's two columns: series, number, category…
+        for l in front:                               # and authors, organisations, date
+            if m := re.fullmatch(r'(\S.*?)?(?:\s{2,}(\S.*))?', visible(l).strip('\n').rstrip()):
+                left += [m.group(1)] if m.group(1) else []
+                right += [m.group(2)] if m.group(2) else []
+        out.append(_rfc_front(left, right))
     last = ''                    # kind of the last output: 'para' and 'item' can continue after a page break
     for kind, section, data in items:
         if kind == 'heading':    # ('heading', level, title)
@@ -6508,10 +6540,29 @@ def _rfc_v3_markdown(page, number):
     page = re.sub(r'<a\s[^>]*href="(#[^"]*)"[^>]*>(.*?)</a>',
                   lambda m: '\ue000' + m.group(1) + '\ue001' + html.unescape(re.sub(r'<[^>]+>', '', m.group(2))).strip() + '\ue002',
                   page, flags=re.S)
+    # defuddle's clutter filter drops a whole section whose id ("client-share", "shared-secret"),
+    # heading ("New Cookie for NTPv4", "Terms and Abbreviations") or text reads like a share
+    # button, cookie banner or terms, or that holds an <aside>: ids are dropped (the links are
+    # resolved above), headings go in as tokens and come back afterwards, sections are marked as
+    # content (its scorer skips those), asides become quotes
+    front = _rfc_v3_front(page)                   # the header, the running page header and the title
+    page = re.sub(r'<table class="ears">.*?</table>|<dl id="identifiers">.*?</dl>|<h1 id="(?:rfcnum|title)">.*?</h1>',
+                  '', page, flags=re.S)
+    page = re.sub(r'(<[a-z][a-z0-9]*)\s+id="[^"]*"', r'\1', page)
+    heads = []
+    def hide(m):                                  # m: opening tag, tag name, inner HTML
+        text = re.sub(r'<[^>]+>', '', _LINK.sub(lambda l: l.group(2), m.group(3)))
+        heads.append(_rfc_md_escape(text := re.sub(r'\s+', ' ', html.unescape(text)).strip()))
+        num = re.match(r'(?:Appendix )?(?:\d+|[A-Z])(?:\.\d+)*\. |', text).group(0)   # keeps the section
+        return f'{m.group(1)}\ue003{num}RFC section heading {len(heads) - 1}\ue004</{m.group(2)}>'
+    page = re.sub(r'(<(h[1-6])\b[^>]*>)(.*?)</\2>', hide, page, flags=re.S)
+    page = page.replace('<section>', '<section class="content">')
+    page = re.sub(r'<(/?)aside\b', r'<\1blockquote', page)
     d = fetch_defuddle(_RFC_HTML.format(number), page=page)
     md = d.get('content') or ''
-    md = re.sub(r'^(#{1,6} .*?)\\\.', r'\1.', md, flags=re.M)                  # "## 2\. Introduction"
-    return _LINK.sub(lambda m: _rfc_link(m.group(1), m.group(2), number, headings, refs), md)
+    md = _LINK.sub(lambda m: _rfc_link(m.group(1), m.group(2), number, headings, refs), md)
+    md = re.sub('\ue003[^\ue004]*?RFC section heading (\\d+)\ue004', lambda m: heads[int(m.group(1))], md)
+    return (front + '\n\n' if front else '') + md.lstrip()
 
 
 def rfc_markdown(number):
@@ -8701,7 +8752,9 @@ def paper_isbn(meta, content=''):
 def paper_issn(doi, meta, content=''):
     """The ISSN of a paper's journal or series: OpenAlex's ISSN-L (the linking ISSN that covers
     the print and online editions), else Crossref's print or electronic ISSN, else an 'ISSN:' line
-    near the start of the document itself (RFCs: the RFC series ISSN). '' when none is known."""
+    near the start of the document itself. '' when none is known."""
+    if re.fullmatch(r'10\.17487/rfc\d+', doi, re.IGNORECASE):
+        return '2070-1721'                        # the RFC series, which Crossref lists only for some
     try:
         if not doi:
             raise ValueError('no DOI')
@@ -9131,13 +9184,16 @@ def save_note(note, args, subdir, filename, images_dict=None, source_url=None, f
 
 
 def paper_filename(args, meta):
-    """{first author's last name}-{AI filename from the title}, unless --filename is given."""
+    """{first author's last name}-{AI filename from the title}, for an RFC after its number
+    ({05d}-), unless --filename is given."""
     if args.filename:
         return args.filename
     authors   = meta.get('authors', [])
     last_name = _author_slug(authors[0]) if authors else ''
-    ai_name   = generate_filename(meta.get('title', ''))
-    return f'{last_name}-{ai_name}' if last_name else ai_name
+    rfc       = re.fullmatch(r'10\.17487/rfc(\d+)', meta.get('doi') or '', re.IGNORECASE)
+    ai_name   = generate_filename(meta.get('title', ''), 3 if rfc else None)
+    name      = f'{last_name}-{ai_name}' if last_name else ai_name
+    return f'{int(rfc.group(1)):05d}-{name}' if rfc else name   # RFCs: 08633-reilly-ntp-best-practices
 
 
 def doi_link(text):
@@ -9254,6 +9310,13 @@ def paper_url(url, raw_url):
     doi.org variants) to the form the paper pipeline expects. Returns None to stop."""
     if not ENABLE_PAPER:
         return url
+    # IETF drafts that became an RFC: the Datatracker redirects /doc/draft-… to /doc/rfcN/
+    if (urlparse(raw_url).netloc.lower().endswith('ietf.org')
+            and re.search(r'/doc/(?:html/)?draft-', urlparse(raw_url).path)):
+        final = curl(raw_url, '-o', os.devnull, '-w', '%{url_effective}', text=True).stdout.strip()
+        if _RFC_PATH.search(urlparse(final).path):
+            print(f'Draft became an RFC — using {final}...', file=sys.stderr)
+            url = raw_url = final
     # SSRN: derive DOI from abstract_id
     if is_ssrn_url(url):
         ssrn_doi = extract_ssrn_doi(url)
@@ -9309,7 +9372,9 @@ def save_paper(url, args, academia_doi=None, pdf_file=None, converted=None, pdf_
         return
     note, book = as_book(note, args, None if pdf_file is None else pdf_file, meta)
     filename = book_filename(args, note) if book else paper_filename(args, meta)
-    save_dir, filename = save_note(note, args, 'books' if book else 'papers', filename, images_dict, source_url=pdf_source or url)
+    rfc = re.fullmatch(r'10\.17487/rfc\d+', meta.get('doi') or '', re.IGNORECASE)
+    subdir = 'books' if book else 'rfcs' if rfc else 'papers'
+    save_dir, filename = save_note(note, args, subdir, filename, images_dict, source_url=pdf_source or url)
     if args.keep_pdf and not meta.get('web_text'):   # a document read from a web page has no PDF
         if pdf_source and not meta.get('pdf'):
             save_original_pdf(save_dir, filename, source=pdf_source)

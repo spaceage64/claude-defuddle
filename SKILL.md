@@ -59,7 +59,7 @@ python3 ~/.claude/skills/defuddle/defuddle.py \
 - Papers that the user has to download: the script opens the page (e.g., for a site that blocks scripts) in the user's browser and waits (up to `SHADOW_WAIT`; 0 = until the PDF appears) for a new PDF in their downloads folder, then continues. In a batch every link fetches its paper first, so all pages open at the start. Run paper commands in the background and check their output after about 30 seconds: each opened page shows as `Browser opened for DOI …`, and a batch sums them up in one line, `Browser: N pages opened, for DOIs …`. Tell the user how many pages opened and for which DOIs, in one line. The PDF is left in their downloads folder.
 - Relay any `WARNING:` lines to the user: a failed download (note keeps the YouTube embed), or a non-H.264 video — the warning includes a ready-made ffmpeg command converting to H.264 (<1080p) or H.265 (1080p+); offer to run it.
 
-Notes are saved to `{vault}/{folder}/defuddle/` (or sorted into `docs/`, `papers/`, `books/` and `transcripts/` when `SAVE_SUBFOLDER = ''` in `defuddle.py`).
+Notes are saved to `{vault}/{folder}/defuddle/` (or sorted into `docs/`, `papers/`, `rfcs/`, `books/` and `transcripts/` when `SAVE_SUBFOLDER = ''` in `defuddle.py`). RFCs (DOI `10.17487/RFC…`, also IETF draft links that became an RFC) are named `{number, 5 digits}-{first author}-{a few words}` (e.g. `08633-reilly-ntp-best-practices`).
 
 The vault path is set via `VAULT_PATH` in `defuddle.py`. See README for setup.
 
