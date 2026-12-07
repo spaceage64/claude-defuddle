@@ -222,6 +222,11 @@ def yaml_str(s):
     return '"' + str(s).replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
+def md_title(title):
+    """A page title as heading text: escape _ and * so Obsidian doesn't read them as emphasis."""
+    return re.sub(r'(?<!\\)([_*])', r'\\\1', str(title))
+
+
 def frontmatter_field(key, value, quote=True):
     if value is None or value == '':
         return None
@@ -547,7 +552,7 @@ def present_youtube(d, url):
     if not transcript_body:
         print('No subtitles available for this video — showing its title and description only.',
               file=sys.stderr)
-    parts = [f'# {title}', meta_line, '## Description', desc.strip(),
+    parts = [f'# {md_title(title)}', meta_line, '## Description', desc.strip(),
              '## Transcript', transcript_body or NO_SUBTITLES]
     print('\n\n'.join(p for p in parts if p))
 
@@ -1042,7 +1047,7 @@ def build_youtube(d, url, project, created):
 
 ---
 
-# {title}
+# {md_title(title)}
 
 ## Summary
 
@@ -1386,7 +1391,7 @@ def build_apple_podcast(url, project, created, ttml_path, meta=None):
 
 ---
 
-# {title}
+# {md_title(title)}
 
 ## Summary
 
@@ -6869,7 +6874,7 @@ def build_paper(url, project, created, pdf_file=None, converted=None):
         method_field(method),
     ])
 
-    heading = f'# {title}' if title else ''
+    heading = f'# {md_title(title)}' if title else ''
     parts   = [fm] + ([heading] if heading else []) + [content]
     return '\n\n'.join(parts), images_dict, meta
 
@@ -6927,7 +6932,7 @@ def build_article(d, url, project, created, method=None):
 
 ---
 
-# {title}
+# {md_title(title)}
 
 ## Summary
 
@@ -7060,7 +7065,7 @@ def build_pdf(url, project, created, skip_doi=False):
 
 ---
 
-# {title}
+# {md_title(title)}
 
 ## Summary
 
@@ -7791,6 +7796,7 @@ def fetch_direct_md(url):
         title_m = next((m for m in re.finditer(r'^#\s+(.+)$', content, re.MULTILINE)
                         if content[:m.start()].count('```') % 2 == 0), None)
         title = title_m.group(1).strip() if title_m else unquote(md_url.rsplit('/', 1)[1][:-3])
+        title = re.sub(r'\\([_*])', r'\1', title)   # plain text; md_title escapes it again
         # Strip the leading # heading from content (build_article re-adds it), plus a short
         # preamble before it (e.g. "Source: {url}"), but never real body text
         if title_m:
