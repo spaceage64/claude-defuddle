@@ -96,9 +96,11 @@ SHADOW_BASE_URL = ''
 SHADOW_WAIT   = 600   # seconds to wait for that PDF (0 = keep waiting)
 DOWNLOADS_DIR = ''    # your Downloads folder; '' finds it by itself
 
-# Paywalled articles: the download link of a bpc rules zip. Its per-site rules
-# (which browser name and referrer a site lets in) are tried before archives.
-# The rules are downloaded again every BPC_UPDATE_DAYS days. '' switches it off.
+# Paywalled articles: the download link of the BPC Chrome master zip file, e.g.
+# 'https://gitexample.ru/project/dev1234/bpc_uploads/blob/raw?file=bypass-chrome-clean-master.zip'.
+# Its per-site rules (which browser name and referrer a site lets in) are tried
+# before archives. The rules are downloaded again every BPC_UPDATE_DAYS days.
+# '' switches it off.
 BPC_SOURCE_URL  = ''
 BPC_UPDATE_DAYS = 7
 
