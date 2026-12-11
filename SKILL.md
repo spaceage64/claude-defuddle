@@ -17,10 +17,13 @@ python3 ~/.claude/skills/defuddle/defuddle.py "<url>" ["<url2>" ...]
 > Pass all links — and local PDF paths — to **one** `defuddle.py` call. The script runs them in parallel (`PARALLEL_JOBS` at a time, default 4, shared by all defuddle runs, and only while enough memory is free) and prints each link's output under `=== [n] url ===`. Never loop over links in the shell or start them one after another, not even to give each its own name or DOI: `--filename`, `--doi`, `--as`, `--pages` and `--method` can be given once per link (see below). For papers and batches, run that one command in the background.
 > Never filter its output (`| grep saved`, `| tail -2`): the `WARNING:` lines (incomplete conversion, missing pages, skipped PDFs) only reach the user through you. Read the full output, or save it to a log and check that for `WARNING` too.
 
-Use the output to answer the user's question or complete the task. The script automatically detects the source type (article, YouTube, podcast, paper) and handles fetching accordingly. For articles, it falls back to a Googlebot fetch and archived copies (Wayback Machine, archive.is, Arquivo.pt, Common Crawl) if the page is JS-rendered, paywalled or shows an error page ("Page Not Found", "Page Not Available", ...).
+Use the output to answer the user's question or complete the task. The script automatically detects the source type (article, YouTube, podcast, paper) and handles fetching accordingly. For articles, it falls back to a fetch that looks exactly like Safari (with the site's paywall rules when `BPC_SOURCE_URL` is set; needs uv), a Googlebot fetch and archived copies (Wayback Machine, archive.is, Arquivo.pt, Common Crawl) if the page is JS-rendered, paywalled or shows an error page ("Page Not Found", "Page Not Available", ...).
 
 > [!warning] User Action Required — STOP
 > If stderr contains "captcha" or "archive it" (from `--method archive-is` or `--method wayback`), **STOP immediately. Do not try other URLs or workarounds.** Show the user the URL printed in the message and ask them to visit it and let you know when done — then retry with the same command. Alternatively, ask the user if WebFetch should be used instead.
+
+> [!warning] Paywall preview
+> If stderr contains "only a preview of this paywalled article", the note holds only the start of the article (every method was tried). Tell the user, show the archive.is URL from the message and offer to save the full text once they have solved the captcha there — then retry with `--method archive-is`.
 
 > [!warning] Apple Podcasts — Transcript Not Cached
 > If stderr contains "Podcast transcript not found locally", **STOP immediately.** Show the user the `podcasts://` deep link printed in the message and ask them to open it, view the transcript in the Podcasts app, then let you know when done. Once confirmed, retry with the exact same command — the transcript will now be cached locally.
@@ -34,7 +37,7 @@ Use the output to answer the user's question or complete the task. The script au
 ```bash
 python3 ~/.claude/skills/defuddle/defuddle.py \
   "<url>" ["<url2>" ...] --project "{folder}" --created "{YYYY-MM-DD}" \
-  [--filename "kebab-case-name"] [--method native|native-md|native-page|google|wayback|archive-is|arquivo|common-crawl] \
+  [--filename "kebab-case-name"] [--method native|native-md|native-page|safari|google|wayback|archive-is|arquivo|common-crawl] \
   [--download] [--video-quality 720p] [--audio-quality 64k] [--keep-pdf | --no-keep-pdf] [--doi "<doi>"]
 ```
 
@@ -59,7 +62,7 @@ python3 ~/.claude/skills/defuddle/defuddle.py \
 - Papers that the user has to download: the script opens the page (e.g., for a site that blocks scripts) in the user's browser and waits (up to `SHADOW_WAIT`; 0 = until the PDF appears) for a new PDF in their downloads folder, then continues. In a batch every link fetches its paper first, so all pages open at the start. Run paper commands in the background and check their output after about 30 seconds: each opened page shows as `Browser opened for DOI …`, and a batch sums them up in one line, `Browser: N pages opened, for DOIs …`. Tell the user how many pages opened and for which DOIs, in one line. The PDF is left in their downloads folder.
 - Relay any `WARNING:` lines to the user: a failed download (note keeps the YouTube embed), or a non-H.264 video — the warning includes a ready-made ffmpeg command converting to H.264 (<1080p) or H.265 (1080p+); offer to run it.
 
-Notes are saved to `{vault}/{folder}/defuddle/` (or sorted into `docs/`, `papers/`, `rfcs/`, `books/` and `transcripts/` when `SAVE_SUBFOLDER = ''` in `defuddle.py`). RFCs (DOI `10.17487/RFC…`, also IETF draft links that became an RFC) are named `{number, 5 digits}-{first author}-{a few words}` (e.g. `08633-reilly-ntp-best-practices`).
+Notes are saved to `{vault}/{folder}/defuddle/`. RFCs (DOI `10.17487/RFC…`, also IETF draft links that became an RFC) are named `{number, 5 digits}-{first author}-{a few words}` (e.g. `08633-reilly-ntp-best-practices`).
 
 The vault path is set via `VAULT_PATH` in `defuddle.py`. See README for setup.
 

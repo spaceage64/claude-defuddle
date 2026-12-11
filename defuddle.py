@@ -8,7 +8,7 @@ Usage:
         --url "<url>" --project "<project>" --created "YYYY-MM-DD"
 """
 
-import sys, json, re, argparse, subprocess, os, html, glob, shutil, shlex, tempfile, time, unicodedata, base64, difflib, gzip, random
+import sys, json, re, argparse, subprocess, os, html, glob, shutil, shlex, tempfile, time, unicodedata, base64, difflib, gzip, random, plistlib, zipfile
 from urllib.parse import urlparse, urlunparse, quote, unquote, urljoin, urlencode
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
@@ -43,162 +43,138 @@ def _apikey(service, value=''):
             pass
     return ''
 
-# ╔══════════════════════════════════════════════════════════════════════════════╗
-# ║                            USER SETTINGS                                     ║
-# ╠══════════════════════════════════════════════════════════════════════════════╣
-# ║  API keys — fill them in here, or leave them '' and keep them in a keys      ║
-# ║  file instead: set KEYS_FILE to a file with lines like GEMINI_API_KEY=key    ║
-# ║  (chmod 600, so only you can read it). An environment variable with the      ║
-# ║  same name also works.                                                       ║
-KEYS_FILE                = ''   # e.g. '~/.config/claude/keys.env'
-GEMINI_API_KEY           = ''   # summaries, tags, filenames (free key: https://aistudio.google.com/apikey)
-OPENAI_API_KEY           = ''   # only with AI_LLM = 'openai'
-DATALAB_API_KEY          = ''   # PDF conversion via Datalab (https://datalab.to)
-INTERNET_ARCHIVE_API_KEY = ''   # 'access:secret' for Save Page Now (https://archive.org/account/s3.php)
-# ║                                                                              ║
-# ║  Vault path — where notes are saved. Leave '' for ~/Documents/Obsidian.      ║
-# ║  Example: '/Users/you/Documents/Obsidian'                                    ║
+# ══════════════════════════════════════════════════════════════════════════════
+#  SETTINGS
+#  Change the values after the = sign. Text goes between quotes: 'like this'.
+#  True / False switch a feature on or off.
+# ══════════════════════════════════════════════════════════════════════════════
+
+# ── 1. BASICS: most people only need these two ────────────────────────────────
+
+# Where notes are saved: the folder of your Obsidian vault, or any other folder.
+# Example: '/Users/you/Documents/Obsidian'. Leave '' for ~/Documents/Obsidian.
 VAULT_PATH = ''
-# ║                                                                              ║
-# ║  Save folder — notes are saved in {vault}/{project}/{SAVE_SUBFOLDER}/.       ║
-# ║  '' sorts them by type instead: docs/, papers/, rfcs/ and transcripts/.      ║
-SAVE_SUBFOLDER = 'defuddle'
-# ║                                                                              ║
-# ║  Source feature flags — set False to treat that type as a generic article    ║
-ENABLE_YOUTUBE  = True
-ENABLE_PODCAST  = True
-ENABLE_PAPER    = True
-ENABLE_PDF      = True   # Enables plain PDF URL support
-# ║                                                                              ║
-# ║  Shadow — Optional shadow base URL for paywalled papers      ║
-# ║  (e.g. https://sci-hub.example). Set to '' to disable.                       ║
-SHADOW_BASE_URL = ''
-# ║  Downloads folder — watched for the PDF you save from the shadow.    ║
-# ║  '' = the system default (macOS, Windows, Linux XDG). Example: '~/Downloads' ║
-DOWNLOADS_DIR = ''
-# ║  Seconds to wait for that PDF before giving up; 0 = wait until it appears.   ║
-SHADOW_WAIT   = 600
-# ║                                                                              ║
-# ║  Images — download and localise images into a /img subfolder.                ║
-# ║  If False, images are left as external URLs in the note.                     ║
-ENABLE_IMAGES            = True
-# ║  Compression — requires: brew install pngquant jpegoptim                     ║
-# ║  pngquant: lossy palette reduction (~60–80% smaller, similar to TinyPNG)     ║
-# ║  jpegoptim: re-encodes only if quality > 85; strips metadata.                ║
+
+# Gemini key, for the summary, tags and file name of each note. It's free:
+# get one at https://aistudio.google.com/apikey and paste it between the quotes.
+# Without a key, Claude writes them instead (this uses your Claude usage).
+GEMINI_API_KEY = ''
+
+# ── 2. OPTIONAL FEATURES ──────────────────────────────────────────────────────
+
+# Images: save the images of a page next to the note (in an img/ folder).
+# False leaves them as links to the website.
+ENABLE_IMAGES = True
+# Make saved images smaller. Needs: brew install pngquant jpegoptim
 ENABLE_IMAGE_COMPRESSION = True
-# ║  Grayscale figures (with compression) — requires: uv. Grey images (scanned   ║
-# ║  graphs, line art) become PNG with 8 grey levels, or 32 when 8 would show    ║
-# ║  bands in smooth shading; photos are left alone.                             ║
-GRAYSCALE_FIGURES        = False
-# ║  Colour figures (with compression) — requires: uv. Charts and diagrams       ║
-# ║  (one colour, the background, covers most of the image) become PNG with 16   ║
-# ║  colours, or 64 when 16 would show bands; photos are left alone.             ║
-COLOR_FIGURES            = False
-# ║  PDF compression (--keep-pdf) — requires: uv                                 ║
-# ║  Images above 160 dpi go to 150 dpi; fonts are trimmed.                      ║
-ENABLE_PDF_COMPRESSION   = True
-# ║  Keep PDF — also save the original PDF of papers and PDFs next to the        ║
-# ║  note (as with --keep-pdf; --no-keep-pdf skips it for one run).              ║
-# ║  OCR — saved PDFs whose pages have no text layer (scans) get an invisible    ║
-# ║  OCR text layer, so they can be searched and selected; the scan images stay  ║
-# ║  as they are. Runs before compression. Requires: tesseract, uv.              ║
-OCR_PDF = False
-KEEP_PDF = False
-# ║  Parallel jobs — links processed at the same time when several are given,    ║
-# ║  and images downloaded at the same time for one note.                        ║
-# ║  FETCH_JOBS: links that start at once to fetch their paper or page, so every ║
-# ║  browser tab for a PDF you have to save opens at the start of a batch. The   ║
-# ║  converting then runs PARALLEL_JOBS at a time, counted over every defuddle   ║
-# ║  run on this computer (batches started one after another share the turns).   ║
-# ║  MIN_FREE_MEMORY: % of the computer's memory that must be free before a      ║
-# ║  conversion or a marker run starts; it waits until there is (0 = no check).  ║
-PARALLEL_JOBS = 4
-FETCH_JOBS    = 16
-IMAGE_JOBS    = 6
-MIN_FREE_MEMORY = 25
-# ║                                                                              ║
-# ║  Datalab — converts paper PDFs to markdown via cloud API.                    ║
-# ║  Get key at https://datalab.to — free accounts get $10 in credits.           ║
-# ║  Costs are about 10-15 cents per paper.                                      ║
-# ║  Key: DATALAB_API_KEY (API keys, top).                                       ║
-# ║                                                                              ║
-# ║  PDF processor — which method(s) to use when converting PDFs to markdown.    ║
-# ║  Local uses marker-pdf (install with: pipx install marker-pdf).              ║
-# ║    'local_first'   — local marker, fall back to Datalab if unavailable       ║
-# ║    'datalab_first' — Datalab API, fall back to local marker if it fails      ║
-# ║    'local'         — local marker only (ignores Datalab key)                 ║
-# ║    'datalab'       — Datalab API only (no local fallback)                    ║
+# Shrink figures further (needs: brew install uv). Grey figures (scans, line
+# art) and charts or diagrams in colour become PNGs with only a few colours.
+# Photos are left alone.
+GRAYSCALE_FIGURES = False
+COLOR_FIGURES     = False
+
+# PDFs (papers, books, PDF links)
+KEEP_PDF = False                 # also save the original PDF next to the note
+ENABLE_PDF_COMPRESSION = True    # make that saved PDF smaller (needs uv)
+OCR_PDF = False                  # make scanned PDFs searchable (needs: brew install tesseract uv)
+# How PDFs are turned into text:
+#   'local_first'   — on your computer with marker (pipx install marker-pdf),
+#                     or Datalab when marker isn't installed
+#   'datalab_first' — Datalab first, marker when Datalab fails
+#   'local'         — marker only
+#   'datalab'       — Datalab only
 PDF_PROCESSOR = 'local_first'
-# ║  MARKER_PRECISE: False = normal (quick, but inline math can break).          ║
-# ║  True = precise: full-page OCR, inline math re-read by the LLM (slower).     ║
-# ║  'auto' = precise, except for a PDF that clearly has no math (no formula     ║
-# ║  fonts or math characters, a native text layer): there quick mode, which     ║
-# ║  is faster and keeps code as printed.                                        ║
-MARKER_PRECISE = False
-# ║  marker's load on the Mac: MARKER_NICE = CPU priority (0 normal – 19 lowest, ║
-# ║  so other work goes first); MARKER_THREADS = CPU threads per marker run      ║
-# ║  (0 = torch's default, all performance cores). Links in one batch run        ║
-# ║  marker one at a time (all defuddle runs on this computer) either way.       ║
-MARKER_NICE = 19
-MARKER_THREADS = 4
-# ║                                                                              ║
-# ║  AI enrichment — provider for summaries, tags, chapters, and filenames.      ║
-# ║  Always falls back to Claude CLI if the provider fails or has no key.        ║
-# ║                                                                              ║
-# ║  AI_LLM options:                                                             ║
-# ║    'gemini' — Google Gemini API. Key: GEMINI_API_KEY (API keys, top).        ║
-# ║               Free key: https://aistudio.google.com/apikey                   ║
-# ║               '-latest' aliases always point at Google's newest model:       ║
-# ║               gemini-flash-lite-latest | gemini-flash-latest |               ║
-# ║               gemini-pro-latest                                              ║
-# ║    'openai' — Any OpenAI-compatible API. Key: OPENAI_API_KEY (API keys).     ║
-# ║               Set AI_BASE_URL for non-OpenAI endpoints, e.g.:                ║
-# ║                 OpenCode Zen (free): https://zen.opencode.ai/v1              ║
-# ║                 Groq:               https://api.groq.com/openai/v1           ║
-# ║                 Together AI:        https://api.together.xyz/v1              ║
-# ║               Leave AI_BASE_URL = '' for standard OpenAI.                    ║
-# ║    'ollama' — Local Ollama server (no key needed). https://ollama.com        ║
-# ║               Set AI_MODEL to any pulled model, e.g. llama3.2                ║
-# ║  AI_MODEL can be a list: the next model is tried when one is overloaded,     ║
-# ║  rate-limited or retired (HTTP 404/429/5xx, timeout), before falling back    ║
-# ║  to Claude.                                                                  ║
-# ║  AI_OLDER_MODELS: for a Gemini '-latest' alias, also try this many older     ║
-# ║  versions of it, newest first, found in Gemini's model list when needed.     ║
-# ║  Older models are usually less busy than the newest.                         ║
-AI_LLM      = 'gemini'
-AI_MODEL    = 'gemini-flash-lite-latest'
+# Datalab is an online PDF converter: about 10–15 cents per paper, and new
+# accounts get $10 free. Key from https://datalab.to
+DATALAB_API_KEY = ''
+
+# Paywalled papers: the web address of a shadow library, e.g.
+# 'https://science-library-example.box'. A paper that isn't free is opened there in
+# your browser; save the PDF to your Downloads folder and defuddle continues.
+# Leave '' to switch this off.
+SHADOW_BASE_URL = ''
+SHADOW_WAIT   = 600   # seconds to wait for that PDF (0 = keep waiting)
+DOWNLOADS_DIR = ''    # your Downloads folder; '' finds it by itself
+
+# Paywalled articles: the download link of a bpc rules zip. Its per-site rules
+# (which browser name and referrer a site lets in) are tried before archives.
+# The rules are downloaded again every BPC_UPDATE_DAYS days. '' switches it off.
+BPC_SOURCE_URL  = ''
+BPC_UPDATE_DAYS = 7
+
+# Archives: copies of pages that can't be read directly (Wayback Machine,
+# archive.is, Arquivo.pt, Common Crawl). With an Internet Archive key,
+# defuddle can also make a new Wayback copy: 'access:secret' from
+# https://archive.org/account/s3.php
+INTERNET_ARCHIVE_API_KEY = ''
+
+# Link types: False treats that kind of link as an ordinary web page.
+ENABLE_YOUTUBE = True
+ENABLE_PODCAST = True
+ENABLE_PAPER   = True
+ENABLE_PDF     = True   # links that point straight to a PDF
+
+# ── 3. ADVANCED ───────────────────────────────────────────────────────────────
+
+# AI provider for summaries, tags, chapters and file names:
+#   'gemini' — Google Gemini (GEMINI_API_KEY above). '-latest' names always
+#              use Google's newest model: gemini-flash-lite-latest,
+#              gemini-flash-latest, gemini-pro-latest
+#   'openai' — OpenAI, or any service that works like it: set AI_BASE_URL,
+#              e.g. https://api.groq.com/openai/v1 ('' = OpenAI itself)
+#   'ollama' — a local Ollama model (https://ollama.com), no key needed;
+#              set AI_MODEL to a model you pulled, e.g. 'llama3.2'
+# AI_MODEL can also be a list: the next one is tried when a model is busy or
+# gone. AI_OLDER_MODELS: for a '-latest' name, also try this many older
+# versions (they are often less busy).
+AI_LLM          = 'gemini'
+AI_MODEL        = 'gemini-flash-lite-latest'
 AI_OLDER_MODELS = 2
-AI_BASE_URL = ''
-# ║                                                                              ║
-# ║  Claude fallback model (used when AI provider fails or has no key).          ║
-# ║  Set to '' to use Claude Code's default model.                               ║
-# ║  Aliases always point at the newest model of that family:                    ║
-# ║    haiku  — fast, cheap, good for structured output (default)                ║
-# ║    sonnet — higher quality, slower and more expensive                        ║
+AI_BASE_URL     = ''
+OPENAI_API_KEY  = ''
+# When the provider fails or has no key, Claude takes over with this model:
+# 'haiku' (fast, cheap), 'sonnet' (better, slower), or '' for Claude's default.
 AI_FALLBACK_MODEL = 'haiku'
-# ║                                                                              ║
-# ║  Archives — copies of pages that can't be read directly, tried in order:     ║
-# ║  Wayback Machine, Wayback "Save Page Now", archive.is, Arquivo.pt,           ║
-# ║  Common Crawl.                                                               ║
-# ║  Save Page Now makes a fresh Wayback snapshot when there is no usable one.   ║
-# ║  It needs Internet Archive keys (https://archive.org/account/s3.php) and     ║
-# ║  is skipped without them. Key: INTERNET_ARCHIVE_API_KEY (API keys, top).     ║
-WAYBACK_SAVE_WAIT = 120   # seconds to wait for the new snapshot
-# ║  Common Crawl: how many of the newest monthly crawls to search (0 = off).    ║
-# ║  Each takes about 5 s; it mostly has popular pages.                          ║
-COMMON_CRAWL_INDEXES = 2
-# ║                                                                              ║
-# ║  Minimum word count to consider a fetch attempt successful. Few words        ║
-# ║  indicate and error and may trigger alternative processing methods.          ║
-MIN_WORDS = 25
-DUPLICATE_IMAGE_DIFF = 9   # mean pixel difference (0–255) below which neighbouring PDF images count as one
-# ║                                                                              ║
-# ║  Filename word count — maximum number of words the AI uses when generating   ║
-# ║  a filename from a title. Papers prepend the first author's last name;       ║
-# ║  podcasts prepend a 1–2 word show slug. Both respect this setting for the    ║
-# ║  title portion.                                                              ║
+# Most words the AI uses for a file name (papers add the author in front).
 FILENAME_WORDS = 3
-# ╚══════════════════════════════════════════════════════════════════════════════╝
+
+# Keeping keys out of this file: leave a key '' above and put it in a text
+# file instead, one per line, like GEMINI_API_KEY=your-key. Set KEYS_FILE to
+# that file. An environment variable with the same name also works.
+KEYS_FILE = ''   # e.g. '~/.config/claude/keys.env'
+
+# Speed and memory. PARALLEL_JOBS: links converted at the same time (shared by
+# every defuddle run on this computer). FETCH_JOBS: links that start fetching
+# at once, so every browser tab for a PDF opens at the start of a batch.
+# IMAGE_JOBS: images downloaded at the same time. MIN_FREE_MEMORY: % of memory
+# that must be free before a conversion starts (0 = don't check).
+PARALLEL_JOBS   = 4
+FETCH_JOBS      = 16
+IMAGE_JOBS      = 6
+MIN_FREE_MEMORY = 25
+
+# marker (local PDF conversion). MARKER_PRECISE: False = quick (inline math can
+# break); True = precise (slower; reads every page again and fixes the math);
+# 'auto' = precise, except for PDFs that clearly contain no math.
+# MARKER_NICE: CPU priority, 0 (normal) to 19 (lowest, other work goes first).
+# MARKER_THREADS: CPU threads per run (0 = all performance cores).
+MARKER_PRECISE = False
+MARKER_NICE    = 19
+MARKER_THREADS = 4
+
+# Archives: seconds to wait for a new Wayback copy, and how many of Common
+# Crawl's newest monthly crawls to search (about 5 s each; 0 = off).
+WAYBACK_SAVE_WAIT    = 120
+COMMON_CRAWL_INDEXES = 2
+
+# A fetch with fewer words than this counts as failed, and the next method is tried.
+MIN_WORDS = 25
+# PDF images that differ less than this (mean pixel difference, 0–255) from the
+# one next to them count as the same image.
+DUPLICATE_IMAGE_DIFF = 9
+# ══════════════════════════════════════════════════════════════════════════════
+
+SAVE_SUBFOLDER = 'defuddle'   # subfolder that notes are saved in
 
 # Derived from AI_LLM — not user-configured.
 # Keys left '' above come from the environment, KEYS_FILE or ~/.claude/CLAUDE.md
@@ -241,7 +217,7 @@ def frontmatter_url(*urls):
 
 
 # Frontmatter 'method' says where the content came from, not which internal fetch route was used
-_METHOD_LABELS = {'native': 'web', 'native-md': 'web', 'native-page': 'web', 'google': 'web',
+_METHOD_LABELS = {'native': 'web', 'native-md': 'web', 'native-page': 'web', 'safari': 'web', 'google': 'web',
                   'wayback': 'archive', 'archive-is': 'archive', 'common-crawl': 'archive', 'arquivo': 'archive'}
 
 
@@ -7719,6 +7695,253 @@ def fetch_archive_is(url, archive_url):
     return clean_archive_content(d, url) if d.get('wordCount', 0) > MIN_WORDS else d
 
 
+# ─── Safari fetch and bpc site rules ──────────────────────────────────────────
+
+# The TLS (JA3/JA4) and HTTP/2 fingerprint come from curl_cffi's newest Safari profile up to the
+# Safari installed here (safari270 = 27.0, safari2601 = 26.0.1); the user agent and language come
+# from that Safari too. curl_cffi is updated every SAFARI_UPDATE_DAYS, so new profiles arrive.
+SAFARI_UPDATE_DAYS = 7
+SAFARI_CHECKED = '~/.cache/defuddle/curl_cffi-updated'
+_SAFARI_FETCH = r'''
+import json, re, sys
+from curl_cffi import requests, BrowserType
+url, installed, headers = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+version = lambda d: (int(d[:2]),) + tuple(int(x) for x in (d[2:3], d[3:]) if x)
+profiles = {version(m.group(1)): b.value for b in BrowserType if (m := re.fullmatch(r'safari(\d{3,})', b.value))}
+want = tuple(int(x) for x in re.findall(r'\d+', installed)) or max(profiles)
+profile = profiles[max([v for v in profiles if v <= want] or profiles)]
+try:
+    r = requests.get(url, impersonate=profile, headers=headers, timeout=25)
+    print(json.dumps({'status': r.status_code, 'url': r.url, 'text': r.text, 'profile': profile}))
+except Exception as e:
+    print(json.dumps({'error': str(e), 'profile': profile}))
+'''
+
+
+@functools.cache
+def _safari_headers():
+    """User-Agent and Accept-Language as this Mac's Safari sends them ({} elsewhere: the
+    profile's own). Safari sends the first preferred language and its base: en-GB,en;q=0.9."""
+    headers = {}
+    try:
+        with open('/Applications/Safari.app/Contents/Info.plist', 'rb') as f:
+            version = plistlib.load(f)['CFBundleShortVersionString']
+        headers['User-Agent'] = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 '
+                                 f'(KHTML, like Gecko) Version/{version} Safari/605.1.15')
+        langs = subprocess.run(['defaults', 'read', '-g', 'AppleLanguages'],
+                               capture_output=True, text=True, timeout=5).stdout
+        first = re.search(r'"?([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*)"?\s*[,)]', langs)
+        if first:
+            lang = first.group(1)
+            headers['Accept-Language'] = f'{lang},{lang.split("-")[0]};q=0.9' if '-' in lang else lang
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError, plistlib.InvalidFileException):
+        pass
+    return headers
+
+
+def _safari_version():
+    m = re.search(r'Version/([\d.]+)', _safari_headers().get('User-Agent', ''))
+    return m.group(1) if m else ''
+
+
+_safari_warned = []
+
+
+def safari_fetch(url, extra=None):
+    """(status, final URL, HTML) of url fetched like Safari: its TLS and HTTP/2 fingerprint
+    (curl_cffi, through uv) and its headers, plus extra headers. None without uv or on failure."""
+    if not shutil.which('uv'):
+        return None
+    headers = {**_safari_headers(), **(extra or {})}
+    headers['Sec-Fetch-Site'] = 'cross-site' if 'Referer' in headers else 'none'
+    checked = os.path.expanduser(SAFARI_CHECKED)
+    try:
+        upgrade = time.time() - os.path.getmtime(checked) > SAFARI_UPDATE_DAYS * 86400
+    except OSError:
+        upgrade = True
+    try:
+        r = subprocess.run(['uv', 'run', '--no-project', '--quiet', '--with', 'curl_cffi',
+                            *(['--upgrade-package', 'curl_cffi'] if upgrade else []), 'python', '-c',
+                            _SAFARI_FETCH, url, _safari_version(), json.dumps(headers)],
+                           capture_output=True, text=True, timeout=120 if upgrade else 60)
+        got = json.loads(r.stdout)
+    except (subprocess.SubprocessError, ValueError):
+        return None
+    if upgrade:
+        os.makedirs(os.path.dirname(checked), exist_ok=True)
+        open(checked, 'w').close()
+    installed = _safari_version().split('.')[0]
+    if installed and not got['profile'].startswith('safari' + installed) and not _safari_warned:
+        _safari_warned.append(1)
+        print(f'Note: curl_cffi has no Safari {installed} profile yet; using {got["profile"]}.', file=sys.stderr)
+    return None if 'error' in got else (got['status'], got['url'], got['text'])
+
+
+BPC_CACHE = '~/.cache/defuddle/bpc-sites.json'
+_BPC_FIELDS = ('useragent', 'useragent_custom', 'headers_custom', 'referer', 'referer_custom', 'random_ip')
+
+
+def _js_value(src, i=0):
+    """(value, end) of the JavaScript literal at src[i]: objects, arrays, strings, numbers,
+    true/false/null and regex literals (as their source text). Reads the rules file as data;
+    nothing in it is run."""
+    def skip(i):
+        while True:
+            m = re.compile(r'\s+|//[^\n]*|/\*.*?\*/', re.S).match(src, i)
+            if not m or m.end() == i:
+                return i
+            i = m.end()
+    i = skip(i)
+    c = src[i]
+    if c in '{[':
+        close, out = ('}', {}) if c == '{' else (']', [])
+        i = skip(i + 1)
+        while src[i] != close:
+            if c == '{':
+                m = re.compile(r'"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'|([\w$]+)').match(src, i)
+                key = _js_unescape(m.group(1) if m.group(1) is not None else m.group(2)) \
+                      if m.group(3) is None else m.group(3)
+                i = skip(m.end())
+                assert src[i] == ':', f'expected : at {i}'
+                out[key], i = _js_value(src, i + 1)
+            else:
+                value, i = _js_value(src, i)
+                out.append(value)
+            i = skip(i)
+            if src[i] == ',':
+                i = skip(i + 1)
+        return out, i + 1
+    if c in '"\'':
+        m = re.compile(c + r'((?:[^' + c + r'\\]|\\.)*)' + c, re.S).match(src, i)
+        return _js_unescape(m.group(1)), m.end()
+    if c == '/':
+        m = re.compile(r'/((?:[^/\\\[\n]|\\.|\[(?:[^\]\\]|\\.)*\])+)/[a-z]*').match(src, i)
+        return m.group(1), m.end()
+    m = re.compile(r'-?\d+(?:\.\d+)?|[\w$.]+').match(src, i)
+    word = m.group(0)
+    value = {'true': True, 'false': False, 'null': None}.get(word, word)
+    if re.fullmatch(r'-?\d+(?:\.\d+)?', word):
+        value = float(word) if '.' in word else int(word)
+    return value, m.end()
+
+
+def _js_unescape(s):
+    simple = {'n': '\n', 't': '\t', 'r': '\r', 'b': '\b', 'f': '\f', 'v': '\v', '0': '\0'}
+    return re.sub(r'\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)',
+                  lambda m: chr(int(m.group(1).strip('u{}x'), 16)) if len(m.group(1)) > 1
+                  else simple.get(m.group(1), m.group(1)), s, flags=re.S)
+
+
+def _bpc_download():
+    """The site rules from BPC_SOURCE_URL (a zip with sites.js) as {domain: rule}, or None.
+    A rule keeps only what a fetch can use: the header fields and whether the site is read
+    from archive.is. A group's exception replaces the rule for its domains."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'rules.zip')
+        if curl(BPC_SOURCE_URL, '-o', path, max_time=120).returncode or not os.path.exists(path):
+            return None
+        try:
+            with zipfile.ZipFile(path) as z:
+                name = min((n for n in z.namelist() if n.endswith('/sites.js') or n == 'sites.js'), key=len)
+                src = z.read(name).decode('utf-8', errors='replace')
+            start = src.index('{', src.index('defaultSites'))
+            sites, _ = _js_value(src, start)
+        except (zipfile.BadZipFile, ValueError, KeyError, IndexError, AttributeError, AssertionError):
+            return None
+    out = {}
+    def add(domains, rule, archive):
+        fields = {k: rule[k] for k in _BPC_FIELDS if rule.get(k)}
+        for domain in domains:
+            if isinstance(domain, str) and not domain.startswith('#'):
+                out[domain] = {**fields, **({'archive_is': True} if archive else {})}
+    for title, rule in sites.items():
+        if not isinstance(rule, dict):
+            continue
+        archive = 'fetch from archive.is' in title
+        add(rule.get('group') or [rule.get('domain')], rule, archive)
+        for exc in rule.get('exception') or []:
+            domains = exc.get('domain')
+            add(domains if isinstance(domains, list) else [domains], exc, archive)
+    return out or None
+
+
+@functools.cache
+def bpc_rules():
+    """{domain: rule} from the cached rules, downloaded again when older than BPC_UPDATE_DAYS
+    (or from another BPC_SOURCE_URL). The old copy stays in use when a download fails."""
+    if not BPC_SOURCE_URL:
+        return {}
+    path = os.path.expanduser(BPC_CACHE)
+    try:
+        with open(path, encoding='utf-8') as f:
+            cached = json.load(f)
+    except (OSError, ValueError):
+        cached = {}
+    if cached.get('source') == BPC_SOURCE_URL and time.time() - cached.get('fetched', 0) < BPC_UPDATE_DAYS * 86400:
+        return cached.get('sites', {})
+    sites = _bpc_download()
+    if not sites:
+        print('Could not update the bpc site rules' + (' — using the saved copy.' if cached.get('sites') else '.'),
+              file=sys.stderr)
+        return cached.get('sites', {})
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f'{path}.{os.getpid()}'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'source': BPC_SOURCE_URL, 'fetched': time.time(), 'sites': sites}, f)
+    os.replace(tmp, path)
+    return sites
+
+
+def bpc_rule(url):
+    """The bpc rule for url's domain or a parent domain, else {}."""
+    host = urlparse(url).netloc.lower().split(':')[0].removeprefix('www.')
+    rules = bpc_rules()
+    parts = host.split('.')
+    return next((rules[d] for d in ('.'.join(parts[i:]) for i in range(len(parts) - 1)) if d in rules), {})
+
+
+def bpc_headers(rule):
+    """The request headers a bpc rule asks for (a bot user agent, a referrer, a random IP)."""
+    bots = {'googlebot': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+            'bingbot': 'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)',
+            'facebookbot': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)'}
+    headers = {}
+    if rule.get('useragent') in bots:
+        headers['User-Agent'] = bots[rule['useragent']]
+        if rule['useragent'] == 'googlebot':
+            headers.update({'Referer': 'https://www.google.com/', 'X-Forwarded-For': '66.249.66.1'})
+    elif rule.get('useragent_custom') or rule.get('headers_custom'):
+        if rule.get('useragent_custom'):
+            headers['User-Agent'] = rule['useragent_custom']
+        headers.update(rule.get('headers_custom') or {})
+    elif rule.get('referer') or rule.get('referer_custom'):
+        headers['Referer'] = rule.get('referer_custom') or {
+            'google': 'https://www.google.com/', 'facebook': 'https://www.facebook.com/',
+            'twitter': 'https://t.co/'}.get(rule['referer'], '')
+    if rule.get('random_ip'):
+        first = {'eu': 185, 'private_lan': 10}.get(rule['random_ip']) or random.choice([23, 45, 68, 73, 98, 104, 173])
+        headers['X-Forwarded-For'] = f'{first}.' + '.'.join(str(random.randint(1, 254)) for _ in range(3))
+    return {k: v for k, v in headers.items() if v}
+
+
+def declared_words(d, page=''):
+    """The article length the page states (schema.org wordCount), or 0."""
+    found = re.findall(r'"wordCount"\s*:\s*"?(\d+)', (page or '') + json.dumps(d.get('schemaOrgData') or ''))
+    return max(map(int, found), default=0)
+
+
+def fetch_safari(url):
+    """The page fetched like Safari, with the headers of its bpc rule, and parsed like a normal
+    page. Some sites refuse curl itself but not Safari; bpc rules make others send the full text."""
+    got = safari_fetch(url, bpc_headers(bpc_rule(url)))
+    if not got or got[0] >= 400:
+        return {}
+    d = parse_fallback(url, url, page=got[2])
+    if d:
+        d['declaredWords'] = declared_words(d, got[2])
+    return d
+
+
 _TABLE_SEP = re.compile(r'^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$')
 _LIST_START = re.compile(r'([-*+]|\d+[.)])\s')
 
@@ -7981,6 +8204,8 @@ def fetch_for_method(url, method):
         return fetch_direct_md(url) or {}, 'native-md'
     elif method == 'native-page':
         return fetch_defuddle(url), 'native-page'
+    elif method == 'safari':
+        return fetch_safari(url), 'safari'
     elif method == 'google':
         return fetch_google(url), 'google'
     elif any(method == name for name, _ in ARCHIVE_ROUTES):
@@ -8304,7 +8529,7 @@ def save_original_pdf(save_dir, filename, source=None, meta=None):
         _compress_pdf(pdf_path)
 
 
-METHODS = ('native', 'native-md', 'native-page', 'google', 'wayback', 'common-crawl', 'archive-is', 'arquivo')
+METHODS = ('native', 'native-md', 'native-page', 'safari', 'google', 'wayback', 'common-crawl', 'archive-is', 'arquivo')
 # Options that can differ per link: (option, args attribute, allowed values or None)
 PER_LINK = (('--filename', 'filename', None), ('--method', 'method', METHODS), ('--doi', 'doi', None),
             ('--pages', 'pages', None), ('--as', 'as_type', ('doc', 'paper', 'book')))
@@ -9516,6 +9741,7 @@ _BLOCKED_PAGE = re.compile('|'.join([
     r'دسترسی.{0,20}(?:رد شد|ممنوع|مسدود)',                                 # Persian
 ]), re.I | re.S)
 BLOCKED_PAGE_WORDS = 600
+PREVIEW_SHARE = 0.6   # below this share of the article's stated length, a page is only a preview
 
 
 def usable(d):
@@ -9525,7 +9751,14 @@ def usable(d):
     if not d or d.get('wordCount', 0) <= MIN_WORDS or _ERROR_TITLE.search(d.get('title') or ''):
         return False
     head = (d.get('title') or '') + '\n' + (d.get('content') or '')[:1500]
-    return not (d.get('wordCount', 0) < BLOCKED_PAGE_WORDS and _BLOCKED_PAGE.search(head))
+    return not (d.get('wordCount', 0) < BLOCKED_PAGE_WORDS and _BLOCKED_PAGE.search(head)) and not is_preview(d)
+
+
+def is_preview(d):
+    """Only the start of a paywalled article: under PREVIEW_SHARE of the length the page states.
+    The stated length is approximate (a full article parses 10–20% longer) and often missing."""
+    stated = d.get('declaredWords') or declared_words(d)
+    return bool(stated) and d.get('wordCount', 0) < PREVIEW_SHARE * stated
 
 
 # ─── Archived copies given as the link ────────────────────────────────────────
@@ -9704,10 +9937,27 @@ def refresh_target(url):
 
 
 def fetch_article(url):
-    """Auto-cascade: native-md → native-page → google → wayback (snapshot, then Save Page Now) →
-    archive-is → arquivo → common-crawl.
+    """Auto-cascade: native-md → native-page → safari → google → wayback (snapshot, then Save Page
+    Now) → archive-is → arquivo → common-crawl; archive-is right after native-page for sites whose
+    bpc rule reads them from there. A site with a bpc rule gets the safari fetch even after a
+    usable native page (often only a teaser), and the longer one is kept. The length a page
+    states carries over to later methods, whose copies (archived previews) often don't state it.
+    When every method gives only a preview, the longest is returned with a warning.
     Returns (d, used_method, target): target is the paper or PDF to continue with when the page
     is a scholarly landing page, else None."""
+    previews, stated = [], 0
+
+    def take(candidate, method):
+        """True when candidate is the content to keep; a preview is remembered for the end."""
+        nonlocal stated
+        if candidate:
+            stated = max(stated, candidate.get('declaredWords') or declared_words(candidate))
+            candidate['declaredWords'] = stated
+        if usable(candidate):
+            return True
+        previews.append((candidate, method))
+        return False
+
     # 1. native-md: the page's own .md source (docs platforms, Obsidian Publish)
     candidate = fetch_direct_md(url)
     if usable(candidate):
@@ -9719,19 +9969,43 @@ def fetch_article(url):
     target = academic_target(candidate.get('metaTags'), url) if ENABLE_PAPER else None
     if target and target != url:
         return {}, None, target
-    if usable(candidate):
+    rule = bpc_rule(url)
+    if take(candidate, 'native-page') and not rule:
         return candidate, 'native-page', None
+    native = candidate if usable(candidate) else None
 
-    # 3. google: fetched as Googlebot, parsed like a normal page
+    # 3. safari: fetched like Safari, with the site's bpc headers
+    routes = ARCHIVE_ROUTES
+    if rule.get('archive_is'):
+        routes = [r for r in ARCHIVE_ROUTES if r[0] == 'archive-is'] + [r for r in ARCHIVE_ROUTES if r[0] != 'archive-is']
+    else:
+        candidate = fetch_safari(url)
+        if take(candidate, 'safari') and (not native or candidate['wordCount'] > native['wordCount']):
+            return candidate, 'safari', None
+    if native and usable(native):
+        return native, 'native-page', None
+
+    # 4. google: fetched as Googlebot, parsed like a normal page
     candidate = fetch_google(url)
-    if usable(candidate):
+    if take(candidate, 'google'):
         return candidate, 'google', None
 
-    # 4. Archive fallbacks: the archived page, parsed like a normal page
-    for method_name, route in ARCHIVE_ROUTES:
+    # 5. Archive fallbacks: the archived page, parsed like a normal page
+    for method_name, route in routes:
         candidate, archive_url = route(url)
-        if usable(candidate):
+        if take(candidate, method_name):
             return _with_archive(candidate, archive_url), method_name, None
+        if candidate:
+            previews[-1] = (_with_archive(candidate, archive_url), method_name)
+
+    preview, method = max(((d, m) for d, m in previews if d and is_preview(d) and
+                           d.get('wordCount', 0) > MIN_WORDS), key=lambda p: p[0]['wordCount'], default=({}, None))
+    if preview:
+        print(f'WARNING: only a preview of this paywalled article was found ({preview["wordCount"]} of about '
+              f'{preview.get("declaredWords") or declared_words(preview)} words, via {method}).\n'
+              f'For the full text, visit this URL, solve the captcha, and run defuddle again:\n'
+              f'https://archive.is/?url={quote(url, safe=":/?")}', file=sys.stderr)
+        return preview, method, None
 
     print(
         f'No usable copy found: the page appears JS-rendered or shows an error or block page, and no archive\n'

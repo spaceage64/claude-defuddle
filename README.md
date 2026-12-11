@@ -60,8 +60,8 @@ Claude reads the clean version and asks whether to save it. Tell it a folder nam
 
 - `brew install ffmpeg` — save YouTube videos locally
 - `pipx install marker-pdf` — convert PDFs locally (otherwise the [Datalab](https://datalab.to) API)
-- `brew install uv pngquant jpegoptim` — smaller images and PDFs
+- `brew install uv pngquant jpegoptim` — smaller images and PDFs; with uv, pages that refuse plain downloads are also fetched exactly like Safari
 
-All other settings (save folders, AI provider, PDF options) are explained at the top of `defuddle.py`.
+All other settings (images, PDFs, paywalls, AI provider) are explained at the top of `defuddle.py`, from basic to advanced.
 
 Made for macOS; Linux may work but is untested.
