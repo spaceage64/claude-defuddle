@@ -3834,6 +3834,50 @@ class _Json:
 
 import marker.services.gemini as _g
 _g.json = _Json
+
+# surya sends a whole step (all pages' OCR, layout, tables) to its local model server as one batch
+# without a progress bar; show one per batch ('OCR pages: 25%|…| 116/464') for _run_marker to read
+try:
+    import sys, threading
+    from tqdm import tqdm
+    import surya.inference.backends.openai_client as _oc
+    _STEPS = {'high_accuracy_bbox': 'OCR pages', 'block': 'OCR blocks', 'layout': 'Layout pages',
+              'table_rec': 'Tables'}
+    _bars, _lock = {}, threading.Lock()
+    _one, _batch = _oc._generate_one, _oc.chat_completions_batch
+
+    def _generate_one(item, *a, **k):
+        result = _one(item, *a, **k)
+        with _lock:
+            bar = _bars.pop(id(item), None)   # retries of the same item count once
+        if bar:
+            bar.update(1)
+        return result
+
+    def chat_completions_batch(batch, *a, **k):
+        if not batch:
+            return _batch(batch, *a, **k)
+        step = _STEPS.get(batch[0].prompt_type, str(batch[0].prompt_type))
+        bar = tqdm(total=len(batch), desc=step, file=sys.stderr, mininterval=5)
+        with _lock:
+            _bars.update((id(item), bar) for item in batch)
+        try:
+            return _batch(batch, *a, **k)
+        finally:
+            with _lock:
+                for item in batch:
+                    _bars.pop(id(item), None)
+            bar.close()
+
+    _oc._generate_one, _oc.chat_completions_batch = _generate_one, chat_completions_batch
+    for _name in ('llamacpp', 'vllm'):
+        try:
+            _mod = __import__(f'surya.inference.backends.{_name}', fromlist=['x'])
+            _mod.chat_completions_batch = chat_completions_batch
+        except Exception:
+            pass
+except Exception:   # another surya version: convert without these bars
+    pass
 """
 
 def _marker_cmd(args):
@@ -3889,8 +3933,9 @@ def _run_marker(cmd, timeout=4 * 3600):
         p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
         read = lambda: p.stderr.read1(4096)
     tail, shown, buf, start = [], {}, b'', time.time()
+    latest = {}   # the step marker is on and its count: ('OCR pages', '116/464')
 
-    # This marker version prints no progress bars, so say every 5 minutes that it is still working
+    # Progress bars show only every 10%, so also say every 5 minutes that it is still working
     import threading
     done = threading.Event()
     pdf = next((a for a in cmd if a.lower().endswith('.pdf')), None)
@@ -3900,7 +3945,8 @@ def _run_marker(cmd, timeout=4 * 3600):
 
     def heartbeat():
         while not done.wait(300):
-            print(f'marker: still converting ({int((time.time() - start) // 60)} min so far{pages})',
+            step = f'; {latest["step"]} {latest["count"]}' if latest else ''
+            print(f'marker: still converting ({int((time.time() - start) // 60)} min so far{pages}{step})',
                   file=sys.stderr, flush=True)
     threading.Thread(target=heartbeat, daemon=True).start()
 
@@ -3913,6 +3959,7 @@ def _run_marker(cmd, timeout=4 * 3600):
         m = re.match(r'(.+?):\s+(\d+)%\|.*?\|\s*(\d+)/(\d+)', line)
         if m:
             step, pct = m.group(1).strip(), int(m.group(2))
+            latest.update(step=step, count=f'{m.group(3)}/{m.group(4)} ({pct}%)')
             if shown.get(step) != pct // 10:
                 shown[step] = pct // 10
                 print(f'marker: {step} {m.group(3)}/{m.group(4)} ({pct}%)', file=sys.stderr, flush=True)
