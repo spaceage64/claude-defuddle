@@ -14,19 +14,19 @@ Works with web pages, YouTube videos, Apple Podcasts, academic papers (DOIs, arX
 brew install defuddle yt-dlp
 ```
 
-**2. Get the skill:**
+**2. Get the skill:** clone it into your agent's skills folder: `~/.claude/skills` for Claude Code, `~/.agents/skills` for agents that read the shared Agent Skills folder (Codex, Grok, Antigravity and others).
 
 ```bash
-git clone https://github.com/spaceage64/claude-defuddle ~/.claude/skills/defuddle
+git clone https://github.com/spaceage64/claude-defuddle <skills folder>/defuddle
 ```
 
-**3. Set where notes are saved:** open `~/.claude/skills/defuddle/defuddle.py` and set `VAULT_PATH` near the top:
+**3. Set where notes are saved:** open `defuddle.py` in the skill's folder and set `VAULT_PATH` near the top:
 
 ```python
 VAULT_PATH = '/your/path/to/obsidian/vault'
 ```
 
-**4. Allow the tools** in `~/.claude/settings.json`:
+**4. Allow the tools** in your agent's permission settings, for example in Claude Code's `~/.claude/settings.json`:
 
 ```json
 {

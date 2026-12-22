@@ -9,8 +9,10 @@ Use Defuddle CLI to extract clean readable content from any web page — includi
 
 ## Fetch and present
 
+Run `defuddle.py` from this skill's folder (the folder that holds this SKILL.md):
+
 ```bash
-python3 ~/.claude/skills/defuddle/defuddle.py "<url>" ["<url2>" ...]
+python3 <skill folder>/defuddle.py "<url>" ["<url2>" ...]
 ```
 
 > [!important] Several links → one command
@@ -35,7 +37,7 @@ Use the output to answer the user's question or complete the task. The script au
 3. Run the script — it writes the file and prints the saved path:
 
 ```bash
-python3 ~/.claude/skills/defuddle/defuddle.py \
+python3 <skill folder>/defuddle.py \
   "<url>" ["<url2>" ...] --project "{folder}" --created "{YYYY-MM-DD}" \
   [--filename "kebab-case-name"] [--method native|native-md|native-page|browser|google|wayback|archive-is|arquivo|common-crawl] \
   [--download] [--video-quality 720p] [--audio-quality 64k] [--keep-pdf | --no-keep-pdf] [--doi "<doi>"]
