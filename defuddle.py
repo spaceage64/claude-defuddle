@@ -3956,7 +3956,8 @@ def _run_marker(cmd, timeout=4 * 3600):
             return
         tail.append(line)
         del tail[:-20]
-        m = re.match(r'(.+?):\s+(\d+)%\|.*?\|\s*(\d+)/(\d+)', line)
+        # without a known terminal width tqdm leaves out the bar: 'OCR pages:  30% 17/56 [00:05<…]'
+        m = re.match(r'(.+?):\s+(\d+)%(?:\|.*?\|)?\s*(\d+)/(\d+)', line)
         if m:
             step, pct = m.group(1).strip(), int(m.group(2))
             latest.update(step=step, count=f'{m.group(3)}/{m.group(4)} ({pct}%)')
