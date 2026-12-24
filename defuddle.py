@@ -3537,6 +3537,48 @@ def _known_site(url):
     return f' ({host})'
 
 
+def _strip_download_attrs(path):
+    """Remove what the browser attached to a download: macOS extended attributes (where from,
+    quarantine, download date), Linux user.* attributes, Windows' Zone.Identifier stream."""
+    try:
+        if sys.platform == 'darwin':
+            subprocess.run(['xattr', '-c', path], capture_output=True, timeout=10)
+        elif sys.platform == 'win32':
+            os.remove(path + ':Zone.Identifier')
+        elif hasattr(os, 'listxattr'):
+            for attr in os.listxattr(path):
+                if attr.startswith('user.'):
+                    os.removexattr(path, attr)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _claim_download(path, doi, label):
+    """The PDF found in Downloads for this DOI, first thing: renamed to the DOI
+    (10.1080_14697688.2014.917806.pdf; -2, -3… when taken) and download attributes stripped.
+    Prints its path ('PDF for DOI … ready: <path>'), so the agent can read it before the note is
+    done; afterwards the note and its PDF copy in the vault replace it. The 'filename' field keeps
+    the name only for the free version (the publisher's own name); a shadow's name isn't the
+    original. Returns the new path (the old one when renaming fails)."""
+    _set_pdf_name('' if label == 'shadow' else os.path.basename(path))
+    folder, stem = os.path.dirname(path), re.sub(r'[^\w.-]', '_', doi, flags=re.ASCII)
+    for n in range(1, 100):
+        new = os.path.join(folder, f'{stem}{f"-{n}" if n > 1 else ""}.pdf')
+        if os.path.normcase(new) == os.path.normcase(path):
+            break
+        if os.path.exists(new):
+            continue
+        try:
+            os.rename(path, new)
+            path = new
+        except OSError:
+            pass
+        break
+    _strip_download_attrs(path)
+    print(f'PDF for DOI {doi} ready: {path}', file=sys.stderr, flush=True)
+    return path
+
+
 def wait_for_shadow_pdf(doi, title='', url=None, label='shadow'):
     """Open the shadow page (or another page: url, label) in the browser and wait for the user to save the PDF.
 
@@ -3546,7 +3588,8 @@ def wait_for_shadow_pdf(doi, title='', url=None, label='shadow'):
     after SHADOW_WAIT (0: no limit). PDFs of other papers are skipped, so several runs can wait at
     once; in a batch, PDFs saved since the batch started count too, and one that is already there
     is used without opening the browser.
-    Partial downloads (.crdownload, .part, .download) are ignored; the file is left in place.
+    Partial downloads (.crdownload, .part, .download) are ignored. The PDF found stays in the
+    downloads folder, stripped of its download attributes and renamed to its DOI (_claim_download).
     """
     import webbrowser
     _release_slot()   # no converting while waiting for the user; build_paper takes a slot again
@@ -3573,8 +3616,7 @@ def wait_for_shadow_pdf(doi, title='', url=None, label='shadow'):
             continue
         if _pdf_matches(_pdf_first_pages_text(path), doi, title):
             print(f'Found {name} in {folder} (saved earlier)', file=sys.stderr)
-            _set_pdf_name(name)
-            return path
+            return _claim_download(path, doi, label)
     limit  = f'{SHADOW_WAIT // 60} min' if SHADOW_WAIT >= 120 else f'{SHADOW_WAIT} s'
     # The DOI, not the page's address: the address is only for the browser (run_batch sums these lines up)
     home = os.path.expanduser('~')
@@ -3616,8 +3658,7 @@ def wait_for_shadow_pdf(doi, title='', url=None, label='shadow'):
                 text = _pdf_first_pages_text(path)
                 if _pdf_matches(text, doi, title):
                     print(f'Found {name}', file=sys.stderr)
-                    _set_pdf_name(name)
-                    return path
+                    return _claim_download(path, doi, label)
                 other = extract_doi_from_pdf_text(text)
                 why   = f'it is a different paper (DOI {other})' if other else f'no DOI {doi} or matching title on its first pages'
                 print(f'Skipping {name}: {why}', file=sys.stderr, flush=True)
