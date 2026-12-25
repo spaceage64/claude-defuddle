@@ -72,6 +72,10 @@ ENABLE_IMAGE_COMPRESSION = True
 # Photos are left alone.
 GRAYSCALE_FIGURES = False
 COLOR_FIGURES     = False
+# Dark mode: add #invert to the embeds of black-ink figures (line art, plots, diagrams on white or
+# transparent), and of flat-colour charts from PDFs, so Obsidian 1.16+ shows them light on dark
+# (needs uv). Photos, screenshots and colour images from web pages are left alone.
+INVERT_FIGURES = False
 
 # PDFs (papers, books, PDF links)
 KEEP_PDF = False                 # also save the original PDF next to the note
@@ -7615,9 +7619,15 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
     if blank:
         print(f'Left out {len(blank)} blank image{"s" if len(blank) > 1 else ""}', file=sys.stderr)
     saved = [os.path.join(img_dir, n) for n in seen.values()]
-    if saved and ENABLE_IMAGE_COMPRESSION and (GRAYSCALE_FIGURES or COLOR_FIGURES):
-        for old, new in optimize_figures(saved, GRAYSCALE_FIGURES, COLOR_FIGURES).items():
+    shrink = ENABLE_IMAGE_COMPRESSION and (GRAYSCALE_FIGURES or COLOR_FIGURES)
+    if saved and (shrink or INVERT_FIGURES):
+        # Colour charts only from PDFs (images_dict): a web page's coloured logos and screenshots look alike
+        changed, invert = optimize_figures(saved, shrink and GRAYSCALE_FIGURES, shrink and COLOR_FIGURES,
+                                           INVERT_FIGURES, bool(images_dict))
+        for old, new in changed.items():
             content = content.replace(f'(img/{os.path.basename(old)})', f'(img/{os.path.basename(new)})')
+        for path in invert:
+            content = content.replace(f'(img/{os.path.basename(path)})', f'(img/{os.path.basename(path)}#invert)')
     # Don't leave an empty img/ behind when every download failed
     if os.path.isdir(img_dir) and not os.listdir(img_dir):
         os.rmdir(img_dir)
@@ -8422,18 +8432,56 @@ def fetch_for_method(url, method):
 # Scans above 160 dpi go to 150 dpi at JPEG quality 75, fonts are trimmed to the characters used.
 # Forms and protected files are left alone; the result is only used if pages and text are unchanged.
 _FIGURES = r'''
-import json, os, subprocess, sys
+import io, json, os, subprocess, sys
 import numpy as np
 from PIL import Image
+
+def invert_kind(path):
+    """'ink': black or grey ink on white or transparent, which #invert shows well in dark mode;
+    'colour': a flat-colour chart or diagram on white or transparent; None: anything else (photos,
+    screenshots, dark images). The image at most 400 px, SVGs drawn by resvg."""
+    if path.lower().endswith('.svg'):
+        import resvg_py
+        im = Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_path=path, width=400))))
+    else:
+        im = Image.open(path)
+    im = im.convert('RGBA')
+    im.thumbnail((400, 400))
+    a = np.asarray(im, dtype=np.int32)
+    h, w = a.shape[:2]
+    if h < 8 or w < 8:
+        return None
+    rgb, alpha = a[..., :3], a[..., 3]
+    background = (alpha < 32) | (rgb.min(axis=2) > 230)            # transparent or white
+    ring = max(1, round(min(h, w) * 0.03))
+    edge = np.ones((h, w), bool); edge[ring:-ring, ring:-ring] = False
+    if background[edge].mean() < 0.9 or background.mean() < 0.5:
+        return None                                                  # no white or clear margin and background
+    ink = rgb[~background]
+    if not len(ink):
+        return None
+    counts = np.sort(np.bincount(((ink >> 4) @ np.array([256, 16, 1])).ravel()))[::-1]
+    if np.searchsorted(np.cumsum(counts), 0.95 * len(ink)) + 1 > 48:
+        return None                                                  # more than 48 flat colours: shading
+    return 'ink' if ((ink.max(axis=1) - ink.min(axis=1)) > 60).mean() <= 0.15 else 'colour'
 
 def box(a, r=3):
     p = np.pad(a, r + 1, mode='edge').cumsum(0).cumsum(1); k = 2 * r + 1
     s = p[k:, k:] - p[:-k, k:] - p[k:, :-k] + p[:-k, :-k]
     return s[:a.shape[0], :a.shape[1]] / (k * k)
 
-gray_on, color_on = sys.argv[1] == '1', sys.argv[2] == '1'
-out = {}
-for path in sys.argv[3:]:
+gray_on, color_on, invert_on, invert_colour = (a == '1' for a in sys.argv[1:5])
+out, inverted = {}, []
+for path in sys.argv[5:]:
+    if invert_on:
+        try:
+            kind = invert_kind(path)
+            if kind == 'ink' or kind == 'colour' and invert_colour:
+                inverted.append(path)
+        except Exception:
+            pass
+    if not (gray_on or color_on) or path.lower().endswith('.svg'):
+        continue
     try:
         im = Image.open(path)
         if im.mode in ('RGBA', 'LA', 'P') and 'transparency' in im.info or im.mode in ('RGBA', 'LA'):
@@ -8492,17 +8540,21 @@ for path in sys.argv[3:]:
         out[path] = final
     except Exception:
         continue
-print(json.dumps(out))
+print(json.dumps({'changed': out, 'invert': [out.get(p, p) for p in inverted]}))
 '''
 
-def optimize_figures(paths, gray=True, color=True):
+def optimize_figures(paths, gray=True, color=True, invert=False, invert_colour=False):
     """Figures as small palette PNGs: grey images (scanned graphs, line art) with 8 grey levels, or 32
     when 8 would show bands in smooth shading; colour charts and diagrams (one colour, the background,
     covers at least 65% of the image) with 16 colours, or 64. Photos and transparent images are left
-    alone, and so is an image whose PNG would be more than twice its size. One uv run for all paths
-    (Pillow + numpy in isolation). Returns {old path: new path} for the images that changed."""
-    if not paths or not (gray or color) or not shutil.which('uv'):
-        return {}
+    alone, and so is an image whose PNG would be more than twice its size. With invert, also which
+    images show well with Obsidian's #invert in dark mode: black ink on white or transparent (at least
+    90% of the border and half the image white or clear, at most 15% coloured ink, at most 48 flat
+    colours), and with invert_colour flat-colour charts too. One uv run for all paths (Pillow + numpy,
+    resvg for SVGs, in isolation). Returns ({old path: new path} for the images that changed, [the
+    final paths to invert])."""
+    if not paths or not (gray or color or invert) or not shutil.which('uv'):
+        return {}, []
     try:
         r = subprocess.run(['uv', 'run', '--no-project', '--quiet', '--with', 'pillow', '--with', 'numpy',
                             'python', '-c', _FIGURES, str(int(gray)), str(int(color)), *paths],
