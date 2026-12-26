@@ -83,7 +83,9 @@ ENABLE_PDF_COMPRESSION = True    # make that saved PDF smaller (needs uv)
 OCR_PDF = False                  # make scanned PDFs searchable (needs: brew install tesseract uv)
 # How PDFs are turned into text:
 #   'local_first'   — on your computer with marker (pipx install marker-pdf),
-#                     or Datalab when marker isn't installed
+#                     or Datalab when marker isn't installed; when marker fails
+#                     or loses part of the PDF, defuddle stops and says so
+#                     instead of paying for Datalab
 #   'datalab_first' — Datalab first, marker when Datalab fails
 #   'local'         — marker only
 #   'datalab'       — Datalab only
@@ -169,9 +171,12 @@ MIN_FREE_MEMORY = 25
 # 'auto' = precise, except for PDFs that clearly contain no math.
 # MARKER_NICE: CPU priority, 0 (normal) to 19 (lowest, other work goes first).
 # MARKER_THREADS: CPU threads per run (0 = all performance cores).
+# MARKER_TIMEOUT: hours before a run is stopped (0 = never: a long book at low
+# priority can take more than 4 hours, and stopping it loses all of that work).
 MARKER_PRECISE = False
 MARKER_NICE    = 19
 MARKER_THREADS = 4
+MARKER_TIMEOUT = 4
 
 # Archives: seconds to wait for a new Wayback copy, and how many of Common
 # Crawl's newest monthly crawls to search (about 5 s each; 0 = off).
@@ -3791,7 +3796,7 @@ def _pdf_to_markdown(pdf_path, convert_path):
             others = []
             if result[2] == 'marker' and used['precise']:
                 others.append(('local marker without full-page OCR', lambda: _try_local(precise=False)))
-            if result[2] == 'marker' and PDF_PROCESSOR != 'local':
+            if result[2] == 'marker' and PDF_PROCESSOR not in ('local', 'local_first'):
                 others.append(('Datalab', _try_datalab))
             if result[2] == 'datalab' and PDF_PROCESSOR != 'datalab':
                 others.append(('local marker', _try_local))
@@ -3811,11 +3816,12 @@ def _pdf_to_markdown(pdf_path, convert_path):
                       'text layer); check the note against the PDF.', file=sys.stderr)
 
     if result is None:
-        print(
-            'PDF conversion failed. Install local marker with: pipx install marker-pdf\n'
-            'Or set DATALAB_API_KEY (defuddle.py settings or your keys file).',
-            file=sys.stderr
-        )
+        if not (PDF_PROCESSOR == 'local_first' and shutil.which('marker_single')):
+            print(
+                'PDF conversion failed. Install local marker with: pipx install marker-pdf\n'
+                'Or set DATALAB_API_KEY (defuddle.py settings or your keys file).',
+                file=sys.stderr
+            )
         return '', {}, ''
 
     markdown, images, method = result
@@ -3945,7 +3951,7 @@ def _marker_cmd(args):
     return [python, '-c', boot, *args]
 
 
-def _run_marker(cmd, timeout=4 * 3600):
+def _run_marker(cmd):
     """Run marker and show that it is working: its progress bars as short lines ('marker:
     Recognizing Text 120/360 (30%)', once per 10% per step) when it draws any, and a line
     every 5 minutes. Returns a CompletedProcess whose stderr holds marker's last lines."""
@@ -4021,7 +4027,7 @@ def _run_marker(cmd, timeout=4 * 3600):
         *lines, buf = re.split(rb'[\r\n]', buf)   # tqdm redraws its bar with \r
         for line in lines:
             handle(line.decode('utf-8', 'replace'))
-        if time.time() - start > timeout:
+        if MARKER_TIMEOUT and time.time() - start > MARKER_TIMEOUT * 3600:
             p.kill()
             break
     handle(buf.decode('utf-8', 'replace'))
@@ -4216,10 +4222,14 @@ def _convert_with_processor(_try_local, _try_datalab):
     elif PDF_PROCESSOR == 'datalab':
         result = _try_datalab()
     elif PDF_PROCESSOR == 'local_first':
+        if not shutil.which('marker_single'):
+            print('Local marker not installed — using Datalab...', file=sys.stderr)
+            return _try_datalab()
         result = _try_local()
         if result is None:
-            print('Local marker unavailable — falling back to Datalab...', file=sys.stderr)
-            result = _try_datalab()
+            # Datalab costs money: never instead of a marker run that failed, unasked
+            print('marker failed; not falling back to Datalab (paid). Run it again, or use Datalab '
+                  "for this PDF with PDF_PROCESSOR = 'datalab' in defuddle.py.", file=sys.stderr)
     else:  # datalab_first
         result = _try_datalab()
         if result is None:
@@ -8555,13 +8565,15 @@ def optimize_figures(paths, gray=True, color=True, invert=False, invert_colour=F
     final paths to invert])."""
     if not paths or not (gray or color or invert) or not shutil.which('uv'):
         return {}, []
+    svg = ['--with', 'resvg-py'] if invert and any(p.lower().endswith('.svg') for p in paths) else []
     try:
-        r = subprocess.run(['uv', 'run', '--no-project', '--quiet', '--with', 'pillow', '--with', 'numpy',
-                            'python', '-c', _FIGURES, str(int(gray)), str(int(color)), *paths],
-                           capture_output=True, text=True, timeout=600)
-        return json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+        r = subprocess.run(['uv', 'run', '--no-project', '--quiet', '--with', 'pillow', '--with', 'numpy', *svg,
+                            'python', '-c', _FIGURES, *(str(int(f)) for f in (gray, color, invert, invert_colour)),
+                            *paths], capture_output=True, text=True, timeout=600)
+        out = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+        return out.get('changed', {}), out.get('invert', [])
     except (OSError, subprocess.SubprocessError, ValueError):
-        return {}
+        return {}, []
 
 _PDF_OCR = '''
 import sys, pymupdf
