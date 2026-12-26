@@ -23,6 +23,22 @@ import threading
 if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(encoding='utf-8')
 
+def _setting(var, value=''):
+    """A setting kept out of this file: value when it is set here, else the environment variable
+    var, else KEYS_FILE (lines like VAR=value, quotes optional), else ''."""
+    if value:
+        return value
+    if os.environ.get(var):
+        return os.environ[var]
+    try:
+        with open(os.path.expanduser(KEYS_FILE), encoding='utf-8') as f:
+            m = re.search(rf'^\s*{var}\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^#\n]*))', f.read(), re.MULTILINE)
+        if m:
+            return next(g for g in m.groups() if g is not None).strip()
+    except (OSError, TypeError):
+        pass
+    return ''
+
 def _apikey(service, value=''):
     """API key for a service name such as 'Gemini' or 'Internet Archive': value when it is set in
     the settings, else the environment variable (GEMINI_API_KEY), else KEYS_FILE (lines like
@@ -30,10 +46,9 @@ def _apikey(service, value=''):
     if value or not service:
         return value
     var = re.sub(r'\W+', '_', service).upper() + '_API_KEY'
-    if os.environ.get(var):
-        return os.environ[var]
-    for path, pattern in [(os.path.expanduser(KEYS_FILE) if KEYS_FILE else '', rf'^\s*{var}\s*=\s*["\']?([^"\'\s#]+)'),
-                          (os.path.expanduser('~/.claude/CLAUDE.md'), rf'\*\*{re.escape(service)}\*\*:\s*`([^`]+)`')]:
+    if found := _setting(var):
+        return found
+    for path, pattern in [(os.path.expanduser('~/.claude/CLAUDE.md'), rf'\*\*{re.escape(service)}\*\*:\s*`([^`]+)`')]:
         try:
             with open(path, encoding='utf-8') as f:
                 m = re.search(pattern, f.read(), re.IGNORECASE | re.MULTILINE)
@@ -146,14 +161,23 @@ AI_FALLBACK_MODEL = 'haiku'
 # Most words the AI uses for a file name (papers add the author in front).
 FILENAME_WORDS = 3
 
-# Pages that refuse plain downloads are fetched again looking exactly like your
-# browser (needs uv). 'auto' = your default browser and its version; or one of
-# 'safari', 'chrome', 'edge', 'brave', 'firefox'.
+# Links are fetched looking exactly like your browser (needs uv), then like
+# Chrome when a site refuses that. 'auto' = your default browser and its
+# version; or one of 'safari', 'chrome', 'edge', 'brave', 'firefox'.
 BROWSER = 'auto'
 
-# Keeping keys out of this file: leave a key '' above and put it in a text
-# file instead, one per line, like GEMINI_API_KEY=your-key. Set KEYS_FILE to
-# that file. An environment variable with the same name also works.
+# Your name and email address, for sites that ask scripts to say who they are
+# (the SEC only answers a user agent like 'Your Name you@example.com'); Crossref
+# and OpenAlex answer faster with the email. Leave '' to keep them in KEYS_FILE
+# (CONTACT_NAME=…, CONTACT_EMAIL=…) or the environment. Without an email that
+# step is skipped.
+CONTACT_NAME  = ''
+CONTACT_EMAIL = ''
+
+# Keeping keys out of this file: leave a key (or CONTACT_NAME, CONTACT_EMAIL)
+# '' above and put it in a text file instead, one per line, like
+# GEMINI_API_KEY=your-key. Set KEYS_FILE to that file. An environment variable
+# with the same name also works.
 KEYS_FILE = ''   # e.g. '~/.config/claude/keys.env'
 
 # Speed and memory. PARALLEL_JOBS: links converted at the same time (shared by
@@ -198,6 +222,10 @@ GEMINI_API_KEY           = _apikey('Gemini', GEMINI_API_KEY)
 OPENAI_API_KEY           = _apikey('OpenAI', OPENAI_API_KEY)
 DATALAB_API_KEY          = _apikey('Datalab', DATALAB_API_KEY)
 INTERNET_ARCHIVE_API_KEY = _apikey('Internet Archive', INTERNET_ARCHIVE_API_KEY)
+CONTACT_NAME             = _setting('CONTACT_NAME', CONTACT_NAME)
+CONTACT_EMAIL            = _setting('CONTACT_EMAIL', CONTACT_EMAIL)
+# The user agent for scholarly APIs: with a mailto they serve the request from their faster pool
+CRAWLER_AGENT = 'defuddle/1.0' + (f' (mailto:{CONTACT_EMAIL})' if CONTACT_EMAIL else '')
 AI_API_KEY = {'gemini': GEMINI_API_KEY, 'openai': OPENAI_API_KEY}.get(AI_LLM, '')
 
 
@@ -233,7 +261,8 @@ def frontmatter_url(*urls):
 
 
 # Frontmatter 'method' says where the content came from, not which internal fetch route was used
-_METHOD_LABELS = {'native': 'web', 'native-md': 'web', 'native-page': 'web', 'browser': 'web', 'google': 'web',
+_METHOD_LABELS = {'native': 'web', 'native-md': 'web', 'native-page': 'web', 'browser': 'web', 'chrome': 'web',
+                  'contact': 'web', 'google': 'web', 'saved': 'web',
                   'wayback': 'archive', 'archive-is': 'archive', 'common-crawl': 'archive', 'arquivo': 'archive'}
 
 
@@ -1661,7 +1690,7 @@ def _crossref(path, max_time=15):
     429 Too Many Requests, without a Retry-After; it also occasionally doesn't answer."""
     for attempt in range(6):
         try:
-            r = curl(f'https://api.crossref.org/{path}', '-H', 'User-Agent: defuddle/1.0 (mailto:user@example.com)',
+            r = curl(f'https://api.crossref.org/{path}', '-H', f'User-Agent: {CRAWLER_AGENT}',
                      '-w', '\n%{http_code}', max_time=max_time)
             body, _, status = r.stdout.decode('utf-8', errors='replace').rpartition('\n')
             if status in ('400', '404'):   # unknown DOI or bad query: asking again won't help
@@ -1676,7 +1705,7 @@ def _crossref(path, max_time=15):
 def _get_json(url):
     """GET a JSON API, or None."""
     try:
-        r = curl(url)
+        r = curl(url, '-A', CRAWLER_AGENT)
         return json.loads(r.stdout.decode('utf-8', errors='replace'))
     except Exception:
         return None
@@ -1776,11 +1805,7 @@ def paper_site_doi(url):
         m = re.match(r'/stable/(?:pdf/)?(\d+)', path)
         if m and _crossref(f'works/10.2307/{m.group(1)}'):
             return f'10.2307/{m.group(1)}'
-    try:
-        r = curl(url)
-        page = r.stdout.decode('utf-8', errors='replace')
-    except (OSError, subprocess.SubprocessError):
-        return None
+    page, _ = fetch_page(url)
     doi = doi_from_meta(_html_meta_tags(page))
     if doi:
         return doi
@@ -3378,26 +3403,10 @@ def _set_pdf_name(name):
     global PDF_ORIGINAL_NAME
     PDF_ORIGINAL_NAME = os.path.basename(name or '').strip()
 
-def curl_pdf(url, path, max_time):
-    """Download url to path. Returns (content type, file name the server gives it): the
-    Content-Disposition name, else the last part of the final URL when it ends in .pdf."""
-    head = path + '.headers'
-    try:
-        out = curl(url, '-o', path, '-D', head, '-w', '%{content_type}\n%{url_effective}', max_time=max_time, text=True).stdout
-        with open(head, encoding='latin-1') as f:
-            headers = f.read()
-        os.remove(head)
-    except (OSError, subprocess.SubprocessError):
-        return '', ''
-    ctype, _, final = out.partition('\n')
-    names = re.findall(r'(?im)^content-disposition:.*?\bfilename\*?=(?:[\w-]+\'[\w-]*\')?"?([^";\r\n]+)', headers)
-    base = unquote(urlparse(final.strip()).path.rsplit('/', 1)[-1])
-    return ctype, unquote(names[-1]).strip() if names else base if base.lower().endswith('.pdf') else ''
-
 def _download_pdf(url, tmp_dir, name='free.pdf'):
     """Download a PDF link; the path if it really is a PDF, else None."""
     path = os.path.join(tmp_dir, name)
-    _, server_name = curl_pdf(url, path, 60)
+    _, server_name = fetch_pdf(url, path, 60)
     try:
         with open(path, 'rb') as f:
             ok = f.read(5) == b'%PDF-' and os.path.getsize(path) > 1000
@@ -3410,7 +3419,7 @@ def _download_pdf(url, tmp_dir, name='free.pdf'):
 def fetch_doi_pdf(doi, tmp_dir):
     """Try to download PDF by following a DOI redirect."""
     pdf_path = os.path.join(tmp_dir, 'paper.pdf')
-    ctype, server_name = curl_pdf(f'https://doi.org/{doi}', pdf_path, 20)
+    ctype, server_name = fetch_pdf(f'https://doi.org/{doi}', pdf_path, 20)
     if 'pdf' in ctype.lower() and \
             os.path.exists(pdf_path) and os.path.getsize(pdf_path) > 1000:
         _set_pdf_name(server_name)
@@ -4044,6 +4053,7 @@ def _run_marker(cmd):
 # means part of it was lost (e.g. a conversion that stopped partway through)
 PAGE_RANGE = None   # --pages, e.g. '305-393': convert only these pages of a PDF
 AS_TYPE = None      # --as doc/paper/book: the type a PDF is saved as, instead of detecting it
+PDF_SOURCE = None   # --source: the link a local PDF was saved from
 
 INCOMPLETE_RATIO = 0.7
 EMPTY_RATIO      = 0.05   # less than this is a failed conversion: no note is saved
@@ -6659,7 +6669,7 @@ def _rfc_v3_markdown(page, number):
 def rfc_markdown(number):
     """An RFC as markdown with its links (headings, paragraphs, lists, figures as text blocks,
     links to other RFCs, sections and references), or None when the HTML can't be converted."""
-    page = curl(_RFC_HTML.format(number), '-A', BROWSER_UA, max_time=30, text=True).stdout or ''
+    page, _ = fetch_page(_RFC_HTML.format(number), max_time=30)
     try:
         if re.search(r'<section id="section-1"', page):
             md = _rfc_v3_markdown(page, number)
@@ -6683,9 +6693,7 @@ def fulltext_from_page(page_url, allow_self=True):
     open-access HTML articles): the page's citation_fulltext_html_url tag or a same-site link
     labelled HTML / Full text / Plain text, else (allow_self) the page itself, parsed like a web
     page. Only a result of FULLTEXT_MIN_WORDS words or more counts (an abstract page stays below)."""
-    page = curl(page_url, '-A', BROWSER_UA, '-w', '\n%{url_effective}', max_time=20, text=True).stdout or ''
-    page, _, final = page.rpartition('\n')
-    page_url = final.strip() or page_url   # after redirects (doi.org -> publisher), for relative links
+    page, page_url = fetch_page(page_url, max_time=20)   # after redirects (doi.org -> publisher), for relative links
     links = re.findall(r'<meta[^>]+name=["\']citation_fulltext_html_url["\'][^>]+content=["\']([^"\']+)', page, re.I)
     links += [href for href, label in re.findall(r'<a\b[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', page, re.I | re.S)
               if _FULLTEXT_LINK.match(re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', html.unescape(label))).strip())]
@@ -6693,7 +6701,7 @@ def fulltext_from_page(page_url, allow_self=True):
     links = [u for u in dict.fromkeys(urljoin(page_url, html.unescape(l)) for l in links) if site(u) == site(page_url)]
     # HTML first (it keeps the links), plain text next, the free page itself last
     for link in sorted(links, key=lambda u: u.lower().endswith('.txt')) + ([page_url] if allow_self else []):
-        d = fetch_defuddle(link)
+        d = parse_page(page, page_url) if link == page_url else parse_page(*fetch_page(link))
         if usable(d) and d.get('wordCount', 0) >= FULLTEXT_MIN_WORDS:
             return dict(d, content=plain_text_document(d.get('content') or ''), url=link,
                         source=link if link != page_url else '')
@@ -6768,7 +6776,7 @@ def build_paper(url, project, created, pdf_file=None, converted=None):
                         # the paper's PDF, for figures drawn in LaTeX: downloaded once, when needed
                         if not arxiv_pdf:
                             path = os.path.join(tmp_dir, 'arxiv.pdf')
-                            ctype, _ = curl_pdf(f'https://arxiv.org/pdf/{arxiv_id}', path, 60)
+                            ctype, _ = fetch_pdf(f'https://arxiv.org/pdf/{arxiv_id}', path, 60)
                             arxiv_pdf.append(path if 'pdf' in ctype.lower() and os.path.isfile(path)
                                              and os.path.getsize(path) > 1000 else None)
                         return arxiv_pdf[0]
@@ -6811,7 +6819,7 @@ def build_paper(url, project, created, pdf_file=None, converted=None):
                 print(f'Trying arXiv PDF ({arxiv_id})...', file=sys.stderr)
                 arxiv_pdf_url = f'https://arxiv.org/pdf/{arxiv_id}'
                 arxiv_pdf_path = os.path.join(tmp_dir, 'arxiv.pdf')
-                ctype, server_name = curl_pdf(arxiv_pdf_url, arxiv_pdf_path, 30)
+                ctype, server_name = fetch_pdf(arxiv_pdf_url, arxiv_pdf_path, 30)
                 if 'pdf' in ctype.lower() and \
                         os.path.exists(arxiv_pdf_path) and os.path.getsize(arxiv_pdf_path) > 1000:
                     pdf_path = arxiv_pdf_path
@@ -7033,7 +7041,7 @@ def build_pdf(url, project, created, skip_doi=False):
     skip_doi = skip_doi or bool(PAGE_RANGE) or AS_TYPE == 'doc'   # an excerpt, or --as doc: no paper lookup
     local_path = url if os.path.isabs(url) else None
     with tempfile.TemporaryDirectory() as tmp_dir:
-        pdf_name = os.path.basename(url) or 'document.pdf'
+        pdf_name = os.path.basename(url if local_path else urlparse(url).path) or 'document.pdf'
         if not pdf_name.lower().endswith('.pdf'):
             pdf_name += '.pdf'
         pdf_path = os.path.join(tmp_dir, pdf_name)
@@ -7043,9 +7051,10 @@ def build_pdf(url, project, created, skip_doi=False):
             _set_pdf_name(local_path)
         else:
             print('Downloading PDF...', file=sys.stderr)
-            _set_pdf_name(curl_pdf(url, pdf_path, 115)[1])
+            _set_pdf_name(fetch_pdf(url, pdf_path, 115, archives=True)[1])
         if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) < 1024:
-            print('Failed to download PDF or file too small.', file=sys.stderr)
+            print(f'Failed to download PDF or file too small.\n{refused_message(url)}', end='', file=sys.stderr)
+            open_for_user(url)
             return '', {}, {}
 
         # Scan first ~64KB of raw bytes for embedded ASCII text, then check for DOI
@@ -7118,10 +7127,11 @@ def build_pdf(url, project, created, skip_doi=False):
     words = len(content.split())
     ai_desc, ai_summary, ai_tags, _ = ai_enrich(title, '', content)
 
-    if local_path:
+    link = PDF_SOURCE if local_path else url   # where the PDF came from (--source), when known
+    if not link:
         site = ''
     else:
-        p = urlparse(url)
+        p = urlparse(link)
         root_url = f'{p.scheme}://{p.netloc}'
         site = fetch_defuddle(root_url).get('site', '')
         if not site:
@@ -7132,7 +7142,7 @@ def build_pdf(url, project, created, skip_doi=False):
     fm = build_frontmatter(created, ai_tags, [
         frontmatter_field('title', title),
         f'description: {yaml_str(ai_desc or "[Description to be added]")}',
-        *([] if local_path else [frontmatter_url(url)]),
+        *([frontmatter_url(link)] if link else []),
         frontmatter_field('filename', PDF_ORIGINAL_NAME),   # the PDF's own file name
         frontmatter_field('isbn', paper_isbn({}, content)),          # printed in the document
         frontmatter_field('issn', paper_issn('', {}, content)),
@@ -7283,19 +7293,50 @@ def generate_filename(title, max_words=None):
     return '-'.join(w.lower() for w in words[:3]) if words else 'untitled'
 
 
+# Parses HTML that was fetched here with defuddle's own library, as the CLI parses a URL: with the
+# page's address, which its site rules (extractors) and links go by. The CLI reads HTML from stdin
+# without one.
+_DEFUDDLE_PARSE = r"""
+const [dist, url] = process.argv.slice(1);
+const { Defuddle } = require(dist + '/node');
+const { parseLinkedomHTML } = require(dist + '/utils/linkedom-compat');
+let page = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', c => page += c).on('end', async () => {
+  const r = await Defuddle(parseLinkedomHTML(page), url, { markdown: true, separateMarkdown: true });
+  const keys = ['content', 'title', 'description', 'domain', 'favicon', 'image', 'language', 'metaTags',
+                'parseTime', 'published', 'author', 'site', 'schemaOrgData', 'wordCount', 'contentMarkdown'];
+  process.stdout.write(JSON.stringify(Object.fromEntries(keys.filter(k => r[k] !== undefined).map(k => [k, r[k]]))));
+});
+"""
+
+
+@functools.cache
+def _defuddle_dist():
+    """The folder of the installed defuddle package's code (dist/), or None."""
+    exe = shutil.which('defuddle')
+    found = [os.path.dirname(os.path.realpath(exe))] if exe else []
+    if not (found and os.path.isfile(os.path.join(found[0], 'node.js'))) and shutil.which('npm'):
+        root = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True, timeout=30).stdout.strip()
+        found.append(os.path.join(root, 'defuddle', 'dist'))
+    return next((d for d in found if os.path.isfile(os.path.join(d, 'node.js'))), None)
+
+
 def fetch_defuddle(url, user_agent=None, page=None):
     """Fetch a URL via defuddle CLI and return parsed JSON dict, or {} on failure.
-    page: parse this HTML (fetched elsewhere) instead; a <base> tag makes its links resolve against url."""
-    if page is not None:
-        base = f'<base href="{html.escape(url)}">'
-        page = re.sub(r'<head\b[^>]*>', lambda m: m.group(0) + base, page, count=1, flags=re.I) \
-               if re.search(r'<head\b', page, re.I) else base + page
-    result = subprocess.run(
-        ['defuddle', 'parse', url if page is None else '-', '--json', '--md',
-         *(['--user-agent', user_agent] if user_agent else [])],
-        input=page, capture_output=True, text=True, timeout=60
-    )
+    page: parse this HTML (fetched elsewhere) as the page at url instead."""
+    dist = _defuddle_dist() if page is not None else None
+    if dist and shutil.which('node'):
+        cmd = ['node', '-e', _DEFUDDLE_PARSE, dist, url]
+    else:
+        if page is not None:   # without the library: the CLI, with a <base> tag for the links
+            base = f'<base href="{html.escape(url)}">'
+            page = re.sub(r'<head\b[^>]*>', lambda m: m.group(0) + base, page, count=1, flags=re.I) \
+                   if re.search(r'<head\b', page, re.I) else base + page
+        cmd = ['defuddle', 'parse', url if page is None else '-', '--json', '--md',
+               *(['--user-agent', user_agent] if user_agent else [])]
     try:
+        result = subprocess.run(cmd, input=page, capture_output=True, text=True, timeout=60)
         return json.loads(result.stdout)
     except Exception:
         return {}
@@ -7708,34 +7749,20 @@ def html_to_markdown(html_str):
     return html_str.strip()
 
 
-def fetch_html_as_markdown(url, original_url=None, user_agent=None):
-    """Fetch URL HTML, convert to markdown. Returns defuddle-style dict or None.
-    original_url is used for site/metadata if fetching an archive URL."""
-    try:
-        result = curl(url, *(['-A', user_agent] if user_agent else []), max_time=25)
-        if not result.stdout:
-            return None
-        raw = result.stdout.decode('utf-8', errors='replace')
-        raw = resolve_img_tags(raw, original_url or url)
-        # Prefer <title> (browser tab, more descriptive) over <h1> (often too generic)
-        title_m = re.search(r'<title[^>]*>(.*?)</title>', raw, re.IGNORECASE | re.DOTALL)
-        title = html.unescape(re.sub(r'<[^>]+>', '', title_m.group(1))).strip() if title_m else ''
-        if not title:
-            h1_m = re.search(r'<h1[^>]*>(.*?)</h1>', raw, re.IGNORECASE | re.DOTALL)
-            if h1_m:
-                title = html.unescape(re.sub(r'<[^>]+>', '', h1_m.group(1))).strip()
-        content = html_to_markdown(raw)
-        netloc = urlparse(original_url or url).netloc
-        return {
-            'content': content,
-            'wordCount': len(content.split()),
-            'title': title,
-            'site': re.sub(r'^www\.', '', netloc),
-            'author': '',
-            'published': '',
-        }
-    except Exception:
-        return None
+def html_as_markdown(page, url):
+    """A page's HTML converted to markdown by stripping its scripts and tags, for pages the parser
+    finds nothing in (plain text served as HTML, odd markup). A defuddle-style dict."""
+    raw = resolve_img_tags(page, url)
+    # Prefer <title> (browser tab, more descriptive) over <h1> (often too generic)
+    title_m = re.search(r'<title[^>]*>(.*?)</title>', raw, re.IGNORECASE | re.DOTALL)
+    title = html.unescape(re.sub(r'<[^>]+>', '', title_m.group(1))).strip() if title_m else ''
+    if not title:
+        h1_m = re.search(r'<h1[^>]*>(.*?)</h1>', raw, re.IGNORECASE | re.DOTALL)
+        if h1_m:
+            title = html.unescape(re.sub(r'<[^>]+>', '', h1_m.group(1))).strip()
+    content = html_to_markdown(raw)
+    return {'content': content, 'wordCount': len(content.split()), 'title': title,
+            'site': re.sub(r'^www\.', '', urlparse(url).netloc), 'author': '', 'published': ''}
 
 
 def resolve_wikilink_images(content, url):
@@ -7768,47 +7795,34 @@ def resolve_wikilink_images(content, url):
         return content
 
 
-def parse_fallback(fetch_url, url, user_agent=None, page=None):
-    """A fallback copy of url (fetched as Googlebot, or an archive snapshot) parsed like a normal
-    web page, so only the real content is kept; the script-strip conversion only when the parser
-    finds nothing usable. page: HTML fetched elsewhere (Common Crawl), parsed as fetch_url.
-    Links into an archive point to the live page again; archived images keep their snapshot URL
-    (the original may be gone)."""
-    d = fetch_defuddle(fetch_url, user_agent, page)
-    if not usable(d) and page is None:
-        d = fetch_html_as_markdown(fetch_url, original_url=url, user_agent=user_agent) or {}
+_ARCHIVE_HOST = re.compile(r'https?://(?:web\.archive\.org|arquivo\.pt|archive\.(?:is|ph|today|li|vn|md|fo))/')
+
+
+def parse_page(page, url, original=None):
+    """A fetched page parsed like a live one, so only the real content is kept: page is its HTML
+    (or plain text), url where it came from (its links and the parser's site rules go by it),
+    original the live link when url is an archived copy. The script-strip conversion only when
+    the parser finds nothing usable. In an archived copy, links into the archive point to the live
+    page again; archived images keep their snapshot URL (the original may be gone). archive.is
+    copies lose its header and scroll footer."""
+    archived, original = bool(_ARCHIVE_HOST.match(url)), original or url
+    d = fetch_defuddle(url, page=page)
+    if not usable(d):
+        stripped = html_as_markdown(page, url)
+        d = stripped if stripped['wordCount'] > d.get('wordCount', 0) else d
     if not d:
         return {}
     d = dict(d)
-    content = re.sub(r'(!\[[^\]]*\]\()?' + _ARCHIVE_PREFIX.pattern,
-                     lambda m: m.group(0) if m.group(1) else '', d.get('content') or '')
-    d['content'], d['wordCount'] = content, len(content.split())
+    content = d.get('content') or ''
+    if archived:
+        content = re.sub(r'(!\[[^\]]*\]\()?' + _ARCHIVE_PREFIX.pattern, lambda m: m.group(0) if m.group(1) else '', content)
+    d['content'] = resolve_wikilink_images(content, original)
+    d['wordCount'] = len(d['content'].split())
     if not d.get('site') or 'archive' in d['site'].lower():
-        d['site'] = re.sub(r'^www\.', '', urlparse(url).netloc)
+        d['site'] = re.sub(r'^www\.', '', urlparse(original).netloc)
+    if re.match(r'https?://archive\.(?:is|ph|today|li|vn|md|fo)/', url):
+        d = clean_archive_content(d, original)
     return d
-
-
-def fetch_google(url):
-    """Fetch page as Googlebot (some sites serve it the full page) and parse it."""
-    d = parse_fallback(url, url, GOOGLEBOT_UA)
-    if d:
-        d['content'] = resolve_wikilink_images(d['content'], url)
-        d['wordCount'] = len(d['content'].split())
-    return d
-
-
-def fetch_snapshot(url, archive_url):
-    """A Wayback or Arquivo.pt snapshot parsed like the live page. The id_ form serves the page's
-    original HTML without the archive's toolbar (date picker etc.), so nothing of the archive is left
-    to strip."""
-    return parse_fallback(re.sub(r'(/\d{14})[a-z_]*/', r'\1id_/', archive_url, count=1), url)
-
-
-def fetch_archive_is(url, archive_url):
-    """An archive.is snapshot parsed like the live page; archive.is has no plain-HTML form, so its
-    header and scroll footer are removed from the parsed content."""
-    d = fetch_defuddle(archive_url)
-    return clean_archive_content(d, url) if d.get('wordCount', 0) > MIN_WORDS else d
 
 
 # ─── Browser fetch and bpc site rules ─────────────────────────────────────────
@@ -7822,7 +7836,7 @@ BROWSER_CHECKED = '~/.cache/defuddle/curl_cffi-updated'
 _BROWSER_FETCH = r'''
 import json, re, sys
 from curl_cffi import requests, BrowserType
-url, name, family, installed, system, lang, extra = sys.argv[1:7] + [json.loads(sys.argv[7])]
+url, name, family, installed, system, lang, extra, out, timeout = sys.argv[1:7] + [json.loads(sys.argv[7]), sys.argv[8], int(sys.argv[9])]
 macos = system.startswith('Macintosh')
 def version(d):   # safari270 = 27.0, safari2601 = 26.0.1, chrome154 = 154
     return (int(d[:2]),) + tuple(int(x) for x in (d[2:3], d[3:]) if x) if family == 'safari' else (int(d),)
@@ -7837,8 +7851,11 @@ headers = {**browser_headers(name, family, installed or '.'.join(map(str, max([v
                              system, lang), **extra}
 headers['Sec-Fetch-Site'] = 'cross-site' if 'Referer' in headers else 'none'
 try:
-    r = requests.get(url, impersonate=profile, headers=headers, timeout=25)
-    print(json.dumps({'status': r.status_code, 'url': r.url, 'text': r.text, 'profile': profile}))
+    r = requests.get(url, impersonate=profile, headers=headers, timeout=timeout)
+    with open(out, 'wb') as f:
+        f.write(r.content)
+    print(json.dumps({'status': r.status_code, 'url': r.url, 'profile': profile,
+                      'headers': {k.lower(): v for k, v in r.headers.items()}}))
 except Exception as e:
     print(json.dumps({'error': str(e), 'profile': profile}))
 '''
@@ -7952,13 +7969,13 @@ def _browser():
 _browser_warned = []
 
 
-def browser_fetch(url, extra=None):
-    """(status, final URL, HTML) of url fetched like the browser used here: its TLS and HTTP/2
-    fingerprint (curl_cffi, through uv) and its headers, plus extra headers. None without uv or
-    on failure."""
+def browser_fetch(url, extra=None, browser=None, max_time=25):
+    """url fetched like the browser used here (or browser: (name, family, version), e.g. CHROME):
+    its TLS and HTTP/2 fingerprint (curl_cffi, through uv) and its headers, plus extra headers.
+    A Got, or None without uv or on failure."""
     if not shutil.which('uv'):
         return None
-    name, family, installed = _browser()
+    name, family, installed = browser or _browser()
     system = {'darwin': 'Macintosh; Intel Mac OS X 10_15_7', 'win32': 'Windows NT 10.0; Win64; x64'
               }.get(sys.platform, 'X11; Linux x86_64')
     script = '\n'.join([_BROWSER_FETCH.split('\nprofiles = {}')[0], inspect.getsource(_sec_ch_ua),
@@ -7968,14 +7985,21 @@ def browser_fetch(url, extra=None):
         upgrade = time.time() - os.path.getmtime(checked) > BROWSER_UPDATE_DAYS * 86400
     except OSError:
         upgrade = True
+    fd, out = tempfile.mkstemp(prefix='defuddle-')
+    os.close(fd)
     try:
         r = subprocess.run(['uv', 'run', '--no-project', '--quiet', '--with', 'curl_cffi',
                             *(['--upgrade-package', 'curl_cffi'] if upgrade else []), 'python', '-c',
-                            script, url, name, family, installed, system, _language(), json.dumps(extra or {})],
-                           capture_output=True, text=True, timeout=120 if upgrade else 60)
+                            script, url, name, family, installed, system, _language(), json.dumps(extra or {}),
+                            out, str(max_time)],
+                           capture_output=True, text=True, timeout=max_time + (95 if upgrade else 35))
         got = json.loads(r.stdout)
-    except (subprocess.SubprocessError, ValueError):
+        with open(out, 'rb') as f:
+            body = f.read()
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
+    finally:
+        os.remove(out)
     if upgrade:
         os.makedirs(os.path.dirname(checked), exist_ok=True)
         open(checked, 'w').close()
@@ -7984,7 +8008,7 @@ def browser_fetch(url, extra=None):
             and not _browser_warned:
         _browser_warned.append(1)
         print(f'Note: curl_cffi has no {family} {major} profile yet; using {got["profile"]}.', file=sys.stderr)
-    return None if 'error' in got else (got['status'], got['url'], got['text'])
+    return None if 'error' in got else _got(got['status'], got['url'], got['headers'], body)
 
 
 BPC_CACHE = '~/.cache/defuddle/bpc-sites.json'
@@ -8140,18 +8164,6 @@ def declared_words(d, page=''):
     return max(map(int, found), default=0)
 
 
-def fetch_browser(url):
-    """The page fetched like a browser, with the headers of its bpc rule, and parsed like a normal
-    page. Some sites refuse curl itself but not a browser; bpc rules make others send the full text."""
-    got = browser_fetch(url, bpc_headers(bpc_rule(url)))
-    if not got or got[0] >= 400:
-        return {}
-    d = parse_fallback(url, url, page=got[2])
-    if d:
-        d['declaredWords'] = declared_words(d, got[2])
-    return d
-
-
 _TABLE_SEP = re.compile(r'^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$')
 _LIST_START = re.compile(r'([-*+]|\d+[.)])\s')
 
@@ -8180,13 +8192,13 @@ def tidy_source_md(content):
     return '\n'.join(out)
 
 
-def fetch_direct_md(url):
-    """Fetch the page's raw .md source: {page}.md (Databento, ReadMe e.g. Alpaca, and other docs
-    platforms serve it there, linked or not), else Obsidian Publish's preloadPage source.
-    Resolves wikilink images using the same base path. Returns a defuddle-style dict or None."""
+def md_source(url, got):
+    """The page's raw .md source, fetched by the step that got the page (got): {page}.md
+    (Databento, ReadMe e.g. Alpaca, and other docs platforms serve it there, linked or not), else
+    Obsidian Publish's preloadPage source. Resolves wikilink images using the same base path.
+    Returns a defuddle-style dict or None."""
     try:
-        result = curl(url, '-w', '\n%{url_effective}', max_time=25)
-        raw, _, final_url = result.stdout.decode('utf-8', errors='replace').rpartition('\n')
+        raw, final_url = got_text(got), got['url']
 
         # Only the page's own source: docs sites also link other pages' .md files (and paywall
         # redirect pages random GitHub/CDN ones). Error pages are rejected below.
@@ -8196,9 +8208,10 @@ def fetch_direct_md(url):
 
         # Fetch the raw .md file (an HTML error page is not markdown)
         for md_url in [own_md] + publish_md[:1]:
-            md_result = curl(md_url, '-w', '\n%{http_code} %{content_type}', max_time=25)
-            body, _, status = md_result.stdout.decode('utf-8', errors='replace').rpartition('\n')
-            if status.startswith('200') and 'html' not in status:
+            md = got['get'](md_url, 25)
+            if md and md['status'] == 200 and 'html' not in md['headers'].get('content-type', '') \
+                    and not is_pdf(md):
+                body = got_text(md)
                 break
         else:
             return None
@@ -8344,8 +8357,9 @@ def wayback_save(url):
 
 
 def common_crawl_page(url):
-    """The newest copy of url in the last COMMON_CRAWL_INDEXES Common Crawl crawls, as HTML, or None.
-    The index lists where the page sits in a crawl file; only that record is downloaded."""
+    """The newest copy of url in the last COMMON_CRAWL_INDEXES Common Crawl crawls, as (content
+    type, bytes), or None. The index lists where the page sits in a crawl file; only that record
+    is downloaded."""
     if COMMON_CRAWL_INDEXES <= 0:
         return None
     try:
@@ -8361,11 +8375,8 @@ def common_crawl_page(url):
             raw = curl('https://data.commoncrawl.org/' + hit['filename'], '-r',
                        f"{start}-{start + int(hit['length']) - 1}", max_time=30).stdout
             _, head, body = gzip.decompress(raw).split(b'\r\n\r\n', 2)   # WARC header, HTTP header, page
-            charset = re.search(rb'charset=["\']?([\w-]+)', head + body[:2000], re.I)
-            try:
-                return body.decode(charset.group(1).decode() if charset else 'utf-8', errors='replace')
-            except LookupError:
-                return body.decode('utf-8', errors='replace')
+            ctype = re.search(rb'(?im)^content-type:\s*([^\r\n]+)', head)
+            return (ctype.group(1).decode('latin-1') if ctype else ''), body
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, EOFError):
         pass
     return None
@@ -8384,59 +8395,236 @@ def arquivo_snapshot(url):
     return None
 
 
-def _from_snapshot(find, fetch):
-    """An archive route: find(url) gives the snapshot URL, fetch(url, snapshot) parses it."""
-    def route(url):
-        archive_url = find(url)
-        return (fetch(url, archive_url), archive_url) if archive_url else ({}, None)
-    return route
+# ─── Getting a link: one ladder for pages and PDFs ────────────────────────────
+#
+# Every page or PDF defuddle reads comes through ladder(), whatever the link points to: the live
+# link fetched like your browser, then like Chrome (Cloudflare checks a copied Safari harder), then
+# like Chrome with your contact as the user agent (sites that want scripts to say who they are),
+# then as Google's crawler, then from the archives. Each answer is checked the same way
+# (blocked()); what came back (a PDF, a page) decides what happens next, not the link's ending.
+# A Got is one answer: {'status', 'url' (after redirects), 'headers' (lower-case names), 'body'
+# (bytes), 'via' (the step), 'archive_url' (the snapshot, for archived copies)}.
+
+CHROME = ('chrome', 'chrome', '')   # the newest Chrome profile
 
 
-# Archive fallbacks in the order tried: (method, route); a route returns (parsed page, snapshot URL)
-ARCHIVE_ROUTES = [
-    ('wayback',      _from_snapshot(wayback_snapshot, fetch_snapshot)),
-    ('wayback',      _from_snapshot(wayback_save, fetch_snapshot)),
-    ('archive-is',   _from_snapshot(archive_is_snapshot, fetch_archive_is)),
-    ('archive-is',   _from_snapshot(archive_is_save, fetch_archive_is)),
-    ('arquivo',      _from_snapshot(arquivo_snapshot, fetch_snapshot)),
-    ('common-crawl', lambda url: (parse_fallback(url, url, page=page) if (page := common_crawl_page(url)) else {}, None)),
+def _got(status, url, headers, body, archive_url=None):
+    return {'status': status, 'url': url, 'headers': headers or {}, 'body': body or b'', 'via': '',
+            'archive_url': archive_url}
+
+
+def curl_get(url, headers=None, max_time=25):
+    """url fetched by plain curl with these request headers, as a Got, or None."""
+    with tempfile.TemporaryDirectory() as tmp:
+        head, body = os.path.join(tmp, 'head'), os.path.join(tmp, 'body')
+        try:
+            out = curl(url, '-D', head, '-o', body, '-w', '%{http_code} %{url_effective}',
+                       *[a for k, v in (headers or {}).items() for a in ('-H', f'{k}: {v}')],
+                       max_time=max_time, text=True).stdout
+            with open(head, encoding='latin-1') as f:
+                block = re.split(r'\r?\n\r?\n(?=HTTP/)', f.read().strip())[-1]   # the last redirect's
+            with open(body, 'rb') as f:
+                data = f.read()
+        except (OSError, subprocess.SubprocessError):
+            return None
+    status, _, final = out.partition(' ')
+    fields = (line.partition(':') for line in block.splitlines()[1:])
+    return _got(int(status) if status.isdigit() else 0, final or url,
+                {k.strip().lower(): v.strip() for k, _, v in fields if v}, data)
+
+
+def is_pdf(got):
+    return b'%PDF-' in got['body'][:1024]
+
+
+def got_text(got):
+    """A Got's body as text, in the charset its headers or the page name (UTF-8 otherwise)."""
+    m = re.search(r'charset=["\']?([\w-]+)', got['headers'].get('content-type', '')) or \
+        re.search(r'charset=["\']?([\w-]+)', got['body'][:2000].decode('ascii', errors='replace'))
+    try:
+        return got['body'].decode(m.group(1) if m else 'utf-8', errors='replace')
+    except LookupError:
+        return got['body'].decode('utf-8', errors='replace')
+
+
+def contact_agent():
+    """'Name email' for sites that ask scripts to say who they are, or '' without an email."""
+    return ' '.join(x for x in (CONTACT_NAME, CONTACT_EMAIL) if x) if CONTACT_EMAIL else ''
+
+
+def _live(browser=None, agent=''):
+    """A live step: a browser's fingerprint (None: yours), the bpc rule's headers, and agent as
+    the user agent when given; plain curl when uv is missing."""
+    def get(url, max_time):
+        extra = bpc_headers(bpc_rule(url)) | ({'User-Agent': agent} if agent else {})
+        if shutil.which('uv'):
+            return browser_fetch(url, extra, browser, max_time)
+        return curl_get(url, {'User-Agent': BROWSER_UA} | extra, max_time)
+    return get
+
+
+def _snapshot(find, raw=True):
+    """An archive step: find(url) gives the snapshot URL; raw: read its id_ form, the file as it
+    was captured (a page's HTML without the archive's toolbar, or the PDF itself)."""
+    def get(url, max_time):
+        snapshot = find(url)
+        if not snapshot:
+            return None
+        if not raw:
+            got = curl_get(snapshot, max_time=max_time)
+            return got and dict(got, url=snapshot, archive_url=snapshot)
+        body = wayback_get(re.sub(r'(/\d{14})[a-z_]*/', r'\1id_/', snapshot, count=1)) \
+            if 'web.archive.org' in snapshot else (curl_get(re.sub(r'(/\d{14})[a-z_]*/', r'\1id_/', snapshot, count=1),
+                                                            max_time=max_time) or {}).get('body')
+        return _got(200, snapshot, {}, body, archive_url=snapshot) if body else None
+    return get
+
+
+def _common_crawl(url, max_time):
+    found = common_crawl_page(url)
+    return _got(200, url, {'content-type': found[0]}, found[1]) if found else None
+
+
+# The archives in the order tried: (step, get); the same step name may come twice (a snapshot,
+# then a fresh capture)
+ARCHIVE_STEPS = [
+    ('wayback',      _snapshot(wayback_snapshot)),
+    ('wayback',      _snapshot(wayback_save)),
+    ('archive-is',   _snapshot(archive_is_snapshot, raw=False)),
+    ('archive-is',   _snapshot(archive_is_save, raw=False)),
+    ('arquivo',      _snapshot(arquivo_snapshot)),
+    ('common-crawl', _common_crawl),
+]
+STEPS = ['browser', 'chrome', 'contact', 'google', 'wayback', 'archive-is', 'arquivo', 'common-crawl']
+
+
+def ladder_steps(url, archives=True):
+    """The steps for url, in order: (name, get), where get(url, max_time) gives a Got or None."""
+    steps = [('browser', _live())]
+    if _browser()[1] != 'chrome' and shutil.which('uv'):
+        steps.append(('chrome', _live(CHROME)))
+    if contact_agent():
+        steps.append(('contact', _live(CHROME, contact_agent())))
+    steps.append(('google', lambda u, t: curl_get(u, {'User-Agent': GOOGLEBOT_UA}, t)))
+    if archives:
+        steps += ARCHIVE_STEPS
+        if bpc_rule(url).get('archive_is'):   # sites whose bpc rule reads them from archive.is: right after your browser
+            steps = steps[:1] + [s for s in ARCHIVE_STEPS if s[0] == 'archive-is'] + \
+                    [s for s in steps[1:] if s[0] != 'archive-is']
+    return steps
+
+
+# Pages a site sends instead of the link: a browser check, or a refusal that names what it wants
+_BLOCK_PAGES = [
+    (re.compile(rb'<title>\s*(?:Just a moment\.\.\.|Attention Required! \| Cloudflare)|window\._cf_chl_opt', re.I),
+     "Cloudflare's browser check"),
+    (re.compile(rb'Undeclared Automated Tool', re.I),
+     'the site wants scripts to say who they are (set CONTACT_NAME and CONTACT_EMAIL)'),
+    (re.compile(rb'<title>\s*DDoS-Guard', re.I), "DDoS-Guard's browser check"),
+    (re.compile(rb'<title>\s*(?:Checking your browser|Preparing to download \.\.\.)', re.I), 'a browser check'),
 ]
 
+_REFUSED = {}   # url → why each step failed ('chrome: Cloudflare's browser check'), for the report
+
+
+def blocked(got):
+    """Why this answer isn't the link (an HTTP error, a browser check or a block page), or None."""
+    if got['headers'].get('cf-mitigated') == 'challenge':
+        return "Cloudflare's browser check"
+    if not is_pdf(got):
+        for sign, why in _BLOCK_PAGES:
+            if sign.search(got['body'][:30000]):
+                return why
+    if got['status'] >= 400:
+        return f'HTTP {got["status"]}'
+    return None if got['body'].strip() else 'an empty answer'
+
+
+def ladder(url, take, archives=True, max_time=25, only=None):
+    """Each step in turn (only: just the steps named) until take(got) returns a result, which is
+    returned; take returns None to go on. Answers that blocked() refuses never reach take; the
+    reasons are kept in _REFUSED[url]. Returns None when no step gave a result."""
+    refused = _REFUSED.setdefault(url, [])
+    for name, get in ladder_steps(url, archives):
+        if only and name not in only:
+            continue
+        try:
+            got = get(url, max_time)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            got = None
+        if not got:
+            continue
+        got['via'], got['get'] = name, get
+        if why := blocked(got):
+            print(f'{name}: {why}', file=sys.stderr, flush=True)
+            refused.append(f'{name}: {why}')
+            continue
+        result = take(got)
+        if result is not None:
+            return result
+    return None
+
+
+def open_for_user(url):
+    """The last step, when no step gets the link: open it in the user's browser, where they save it
+    themselves. Prints what to do; defuddle doesn't wait."""
+    import webbrowser
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+    home, folder = os.path.expanduser('~'), downloads_dir()
+    shown = '~' + folder[len(home):] if folder.startswith(home + os.sep) else folder
+    print(f'Opened in your browser: {url}\n'
+          f'Save it there: with the defuddle browser extension, or save the page (or the PDF) to {shown}.\n'
+          f'A saved file is read with: defuddle.py <file> --source {shlex.quote(url)}', file=sys.stderr)
+
+
+def refused_message(url):
+    """What blocked url at each step, as lines for the report, or ''."""
+    seen = list(dict.fromkeys(_REFUSED.get(url) or []))
+    return ('Refused: ' + '; '.join(seen) + '.\n') if seen else ''
+
+
+_FETCHED_PDF = {}   # url → its Got, when the PDF came with the link's first fetch
+
+
+def fetch_pdf(url, path, max_time=60, archives=False):
+    """Download the PDF at url to path through the ladder (archives: also from the archives).
+    Returns (content type, file name the server gives it): the Content-Disposition name, else
+    the last part of the final URL when it ends in .pdf; ('', '') when no step gave a PDF."""
+    got = _FETCHED_PDF.pop(url, None) or ladder(url, lambda g: g if is_pdf(g) else None, archives, max_time)
+    if not got:
+        return '', ''
+    with open(path, 'wb') as f:
+        f.write(got['body'])
+    names = re.findall(r'\bfilename\*?=(?:[\w-]+\'[\w-]*\')?"?([^";\r\n]+)', got['headers'].get('content-disposition', ''))
+    base = unquote(urlparse(got['url']).path.rsplit('/', 1)[-1])
+    return 'application/pdf', unquote(names[-1]).strip() if names else base if base.lower().endswith('.pdf') else ''
+
+
+def fetch_page(url, max_time=25):
+    """(HTML, final URL) of the live page at url by the first step that isn't refused, or ('', url)."""
+    got = ladder(url, lambda g: g if not is_pdf(g) else None, archives=False, max_time=max_time)
+    return (got_text(got), got['url']) if got else ('', url)
+
+
 def fetch_for_method(url, method):
-    """Fetch using a specific method. Returns (d, used_method)."""
-    if method == 'native':
-        # Prefer native-md (raw .md source) over native-page (defuddle parse)
-        candidate = fetch_direct_md(url)
-        if candidate and candidate.get('wordCount', 0) > MIN_WORDS:
-            return candidate, 'native-md'
-        return fetch_defuddle(url), 'native-page'
-    elif method == 'native-md':
-        return fetch_direct_md(url) or {}, 'native-md'
-    elif method == 'native-page':
-        return fetch_defuddle(url), 'native-page'
-    elif method == 'browser':
-        return fetch_browser(url), 'browser'
-    elif method == 'google':
-        return fetch_google(url), 'google'
-    elif any(method == name for name, _ in ARCHIVE_ROUTES):
-        found = {}
-        for name, route in ARCHIVE_ROUTES:
-            if name == method:
-                d, archive_url = route(url)
-                found = found or d
-                if usable(d):
-                    return _with_archive(d, archive_url), method
-        if not found:
-            print({'wayback': 'No Wayback Machine snapshot found for this URL'
-                              + ('' if INTERNET_ARCHIVE_API_KEY else ' (Save Page Now needs Internet Archive keys)') + '.',
-                   'common-crawl': 'Not in the newest Common Crawl crawls.',
-                   'archive-is': 'archive.is requires a captcha for this URL.\n'
-                                 'Please visit this URL, save the page, and solve the captcha:\n'
-                                 f'https://archive.is/?url={quote(url, safe=":/?")}',
-                   'arquivo': 'No Arquivo.pt snapshot found for this URL.'}[method], file=sys.stderr)
-        return found, method
-    else:
+    """Fetch using one step of the ladder. Returns (d, used_method); d is {'pdf': True} when it
+    gave a PDF. 'native', 'native-md' and 'native-page' are the browser step."""
+    method = 'browser' if method.startswith('native') else method
+    if method not in STEPS:
         return {}, method
+    d, used, _ = fetch_article(url, only={method})
+    if not d and method in ('wayback', 'archive-is', 'arquivo', 'common-crawl'):
+        print({'wayback': 'No Wayback Machine snapshot found for this URL'
+                          + ('' if INTERNET_ARCHIVE_API_KEY else ' (Save Page Now needs Internet Archive keys)') + '.',
+               'common-crawl': 'Not in the newest Common Crawl crawls.',
+               'archive-is': 'archive.is requires a captcha for this URL.\n'
+                             'Please visit this URL, save the page, and solve the captcha:\n'
+                             f'https://archive.is/?url={quote(url, safe=":/?")}',
+               'arquivo': 'No Arquivo.pt snapshot found for this URL.'}[method], file=sys.stderr)
+    return d, used or method
 
 
 # Scans above 160 dpi go to 150 dpi at JPEG quality 75, fonts are trimmed to the characters used.
@@ -8758,7 +8946,7 @@ def original_pdf_bytes(source=None, meta=None):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, 'original.pdf')
             try:
-                curl(source, '-o', path, max_time=120)
+                fetch_pdf(source, path, 120)
                 with open(path, 'rb') as f:
                     data = f.read()
             except Exception:
@@ -8783,10 +8971,10 @@ def save_original_pdf(save_dir, filename, source=None, meta=None):
         _compress_pdf(pdf_path)
 
 
-METHODS = ('native', 'native-md', 'native-page', 'browser', 'google', 'wayback', 'common-crawl', 'archive-is', 'arquivo')
+METHODS = tuple(STEPS) + ('native', 'native-md', 'native-page')   # the ladder's steps; native* = browser (older name)
 # Options that can differ per link: (option, args attribute, allowed values or None)
 PER_LINK = (('--filename', 'filename', None), ('--method', 'method', METHODS), ('--doi', 'doi', None),
-            ('--pages', 'pages', None), ('--as', 'as_type', ('doc', 'paper', 'book')))
+            ('--pages', 'pages', None), ('--as', 'as_type', ('doc', 'paper', 'book')), ('--source', 'source', None))
 
 
 _SLOT = None   # this process's processing slot: an open file it holds a lock on
@@ -9243,7 +9431,7 @@ def paper_issn(doi, meta, content=''):
     try:
         if not doi:
             raise ValueError('no DOI')
-        r = curl(f'https://api.openalex.org/works/doi:{quote(doi, safe="/")}?select=primary_location', max_time=15)
+        r = curl(f'https://api.openalex.org/works/doi:{quote(doi, safe="/")}?select=primary_location', '-A', CRAWLER_AGENT, max_time=15)
         source = (json.loads(r.stdout or b'{}').get('primary_location') or {}).get('source') or {}
         if issn := valid_issn(source.get('issn_l') or ''):
             return issn
@@ -9718,6 +9906,9 @@ def parse_args(argv):
     parser.add_argument('--as', dest='as_type', action='append', default=None, metavar='{doc,paper,book}',
                         help='PDFs: save as this type instead of detecting it: doc (docs/, no DOI or book '
                              'detection), paper (papers/, also without a DOI) or book (books/, book structure)')
+    parser.add_argument('--source', action='append', default=None, metavar='URL',
+                        help='saved pages and PDFs: the link the file was saved from, for the note '
+                             '(saved pages: else the address the file names, if any)')
     parser.add_argument('--keep-pdf', action=argparse.BooleanOptionalAction, default=None,
                         help='papers and PDFs: also save the original PDF next to the note, with the same name '
                              '(default: KEEP_PDF)')
@@ -9745,8 +9936,9 @@ def parse_args(argv):
     if args.video_quality is not None or args.audio_quality is not None:
         args.download = True
     args.book = args.as_type == 'book'
-    global AS_TYPE
+    global AS_TYPE, PDF_SOURCE
     AS_TYPE = args.as_type
+    PDF_SOURCE = args.source if args.source and len(args.urls) == 1 else None
     if args.pages:
         m = re.fullmatch(r'\s*(\d+)\s*-\s*(\d+)\s*', args.pages)
         if not m or int(m.group(1)) > int(m.group(2)):
@@ -9890,7 +10082,7 @@ def save_pdf(url, args):
                 f.write(meta['pdf_bytes'])
         try:
             save_paper(f'https://doi.org/{meta["redirect_doi"]}', args, pdf_file=pdf_file,
-                       converted=meta.get('converted'), pdf_source=url)
+                       converted=meta.get('converted'), pdf_source=args.source or url)
         finally:
             if pdf_file:
                 os.remove(pdf_file)
@@ -9906,7 +10098,7 @@ def save_pdf(url, args):
     paper = args.as_type == 'paper'               # --as paper without a DOI: a paper all the same
     filename = book_filename(args, note) if book or paper else (args.filename or generate_filename(meta.get('title', '')))
     subdir = 'books' if book else 'papers' if paper else 'docs'
-    save_dir, filename = save_note(note, args, subdir, filename, images_dict, source_url=url)
+    save_dir, filename = save_note(note, args, subdir, filename, images_dict, source_url=args.source or url)
     if args.keep_pdf:
         if meta and meta.get('pdf'):
             save_original_pdf(save_dir, filename, meta=meta)
@@ -10153,10 +10345,11 @@ def fetch_archived(url, kind, stamp, original):
     """An archive copy given as the link: read from that archive only, never archived again.
     Wayback: the capture closest to the link's date (a short date like 20201031 is fine), read
     raw; a JavaScript shell falls back to wayback_js_page. Returns (d, method)."""
-    if kind == 'archive-is':
-        return _with_archive(fetch_archive_is(original or url, url), url), kind
-    if kind == 'arquivo':
-        return _with_archive(fetch_snapshot(original, url), url), kind
+    if kind in ('archive-is', 'arquivo'):
+        got = curl_get(re.sub(r'(/\d{14})[a-z_]*/', r'\1id_/', url, count=1) if kind == 'arquivo' else url)
+        if not got or blocked(got):
+            return {}, kind
+        return _with_archive(parse_page(got_text(got), url, original or url), url), kind
     hit = wayback_closest(original, stamp)
     if not hit:
         print(f'No Wayback capture of {original} found.', file=sys.stderr)
@@ -10168,89 +10361,61 @@ def fetch_archived(url, kind, stamp, original):
     body = wayback_get(f'https://web.archive.org/web/{ts}id_/{archived}')
     if not body:
         return {}, kind
-    d = parse_fallback(snapshot, original, page=body.decode('utf-8', errors='replace'))
+    d = parse_page(body.decode('utf-8', errors='replace'), snapshot, original)
     if not usable(d):
         d = wayback_js_page(original, ts, body) or d
     return _with_archive(d, snapshot), kind
 
 
+_REFRESH = re.compile(r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+content=["\']\s*0\s*[;,]\s*url\s*=\s*([^"\'>]+)', re.I)
 _REFRESH_SEEN = set()
 
-def refresh_target(url):
-    """The target of a redirect stub page (<meta http-equiv="refresh" content="0;url=...">, used by
-    static sites for moved pages), or None. Each URL is followed once, so a redirect loop stops."""
+
+def fetch_article(url, only=None):
+    """The link read through the ladder (only: just those steps). The first answer that gets
+    through decides: a PDF is handed on as one; a redirect stub page (<meta http-equiv="refresh">,
+    static sites' moved pages; each URL followed once) or a scholarly page (citation meta tags)
+    is followed; a page is read from its own .md source when it has one, else parsed. A page
+    counts when usable(); a site with a bpc rule may give only a preview, so the length a page
+    states carries over to later steps, whose copies (archived previews) often don't state it.
+    When every step gives only a preview, the longest is returned with a warning.
+    Returns (d, used_method, target): d is {'pdf': True} for a PDF (its Got waits in
+    _FETCHED_PDF); target is the page, paper or PDF to continue with, else None."""
+    previews, stated, first = [], 0, []
     _REFRESH_SEEN.add(url)
-    try:
-        page = curl(url, max_time=15).stdout[:65536].decode('utf-8', errors='replace')
-    except (OSError, subprocess.SubprocessError):
-        return None
-    m = re.search(r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+content=["\']\s*0\s*[;,]\s*url\s*=\s*([^"\'>]+)',
-                  page, re.IGNORECASE)
-    target = urljoin(url, html.unescape(m.group(1).strip())) if m else None
-    return target if target and target not in _REFRESH_SEEN else None
 
-
-def fetch_article(url):
-    """Auto-cascade: native-md → native-page → browser → google → wayback (snapshot, then Save Page
-    Now) → archive-is → arquivo → common-crawl; archive-is right after native-page for sites whose
-    bpc rule reads them from there. A site with a bpc rule gets the browser fetch even after a
-    usable native page (often only a teaser), and the longer one is kept. The length a page
-    states carries over to later methods, whose copies (archived previews) often don't state it.
-    When every method gives only a preview, the longest is returned with a warning.
-    Returns (d, used_method, target): target is the paper or PDF to continue with when the page
-    is a scholarly landing page, else None."""
-    previews, stated = [], 0
-
-    def take(candidate, method):
-        """True when candidate is the content to keep; a preview is remembered for the end."""
+    def take(got):
         nonlocal stated
+        method, live = got['via'], not got['archive_url']
+        if is_pdf(got):
+            _FETCHED_PDF[url] = got
+            return {'pdf': True}, method, None
+        page = got_text(got)
+        if live and not first:   # the live page's own redirects and sources, checked once
+            first.append(1)
+            m = _REFRESH.search(page[:65536])
+            target = m and urljoin(got['url'], html.unescape(m.group(1).strip()))
+            if target and target not in _REFRESH_SEEN:
+                return {}, None, target
+            candidate = md_source(url, got)
+            if usable(candidate):
+                return candidate, method, None
+        candidate = parse_page(page, got['url'] if live else got['archive_url'], url)
+        if live and ENABLE_PAPER:   # repositories, preprint servers, ...: continue as the paper or its PDF
+            target = academic_target(candidate.get('metaTags'), url)
+            if target and target != url:
+                return {}, None, target
         if candidate:
-            stated = max(stated, candidate.get('declaredWords') or declared_words(candidate))
-            candidate['declaredWords'] = stated
+            candidate['declaredWords'] = stated = max(stated, candidate.get('declaredWords')
+                                                      or declared_words(candidate, page))
         if usable(candidate):
-            return True
-        previews.append((candidate, method))
-        return False
+            return _with_archive(candidate, got['archive_url']) if got['archive_url'] else candidate, method, None
+        previews.append((_with_archive(candidate, got['archive_url']) if got['archive_url'] else candidate, method))
+        return None
 
-    # 1. native-md: the page's own .md source (docs platforms, Obsidian Publish)
-    candidate = fetch_direct_md(url)
-    if usable(candidate):
-        return candidate, 'native-md', None
-
-    # 2. native-page: defuddle parse
-    candidate = fetch_defuddle(url)
-    # Scholarly pages (repositories, preprint servers, ...): continue as the paper or its PDF
-    target = academic_target(candidate.get('metaTags'), url) if ENABLE_PAPER else None
-    if target and target != url:
-        return {}, None, target
-    rule = bpc_rule(url)
-    if take(candidate, 'native-page') and not rule:
-        return candidate, 'native-page', None
-    native = candidate if usable(candidate) else None
-
-    # 3. browser: fetched like a browser, with the site's bpc headers
-    routes = ARCHIVE_ROUTES
-    if rule.get('archive_is'):
-        routes = [r for r in ARCHIVE_ROUTES if r[0] == 'archive-is'] + [r for r in ARCHIVE_ROUTES if r[0] != 'archive-is']
-    else:
-        candidate = fetch_browser(url)
-        if take(candidate, 'browser') and (not native or candidate['wordCount'] > native['wordCount']):
-            return candidate, 'browser', None
-    if native and usable(native):
-        return native, 'native-page', None
-
-    # 4. google: fetched as Googlebot, parsed like a normal page
-    candidate = fetch_google(url)
-    if take(candidate, 'google'):
-        return candidate, 'google', None
-
-    # 5. Archive fallbacks: the archived page, parsed like a normal page
-    for method_name, route in routes:
-        candidate, archive_url = route(url)
-        if take(candidate, method_name):
-            return _with_archive(candidate, archive_url), method_name, None
-        if candidate:
-            previews[-1] = (_with_archive(candidate, archive_url), method_name)
+    found = ladder(url, take, only=only)
+    if found:
+        return found
 
     preview, method = max(((d, m) for d, m in previews if d and is_preview(d) and
                            d.get('wordCount', 0) > MIN_WORDS), key=lambda p: p[0]['wordCount'], default=({}, None))
@@ -10260,15 +10425,51 @@ def fetch_article(url):
               f'For the full text, visit this URL, solve the captcha, and run defuddle again:\n'
               f'https://archive.is/?url={quote(url, safe=":/?")}', file=sys.stderr)
         return preview, method, None
-
-    print(
-        f'No usable copy found: the page appears JS-rendered or shows an error or block page, and no archive\n'
-        f'snapshot could be retrieved.\n'
-        f'Please visit this URL, save the page, and solve the captcha:\n'
-        f'https://archive.is/?url={quote(url, safe=":/?")}',
-        file=sys.stderr
-    )
+    if not only:
+        print(f'No usable copy found: the page appears JS-rendered or shows an error or block page, and no archive\n'
+              f'snapshot could be retrieved.\n{refused_message(url)}', end='', file=sys.stderr)
+        open_for_user(url)
     return {}, None, None
+
+
+_SAVED_PAGE = ('.html', '.htm', '.xhtml', '.webarchive')
+
+
+def read_saved_page(path):
+    """(HTML, address it was saved from or '') of a page the user saved: Safari's .webarchive (its
+    main resource), else an HTML file with Chrome's 'saved from url' comment or the page's
+    canonical or og:url tag."""
+    if path.lower().endswith('.webarchive'):
+        with open(path, 'rb') as f:
+            main = plistlib.load(f).get('WebMainResource', {})
+        try:
+            page = main.get('WebResourceData', b'').decode(main.get('WebResourceTextEncodingName') or 'utf-8', errors='replace')
+        except LookupError:
+            page = main.get('WebResourceData', b'').decode('utf-8', errors='replace')
+        return page, main.get('WebResourceURL', '')
+    with open(path, 'rb') as f:
+        got = _got(200, '', {}, f.read())
+    page = got_text(got)
+    m = re.search(r'<!-- saved from url=\(\d+\)(\S+?) ?-->', page[:2000]) or \
+        re.search(r'<link\b[^>]*rel=["\']canonical["\'][^>]*href=["\']([^"\']+)', page, re.I) or \
+        re.search(r'<link\b[^>]*href=["\']([^"\']+)["\'][^>]*rel=["\']canonical', page, re.I) or \
+        re.search(r'<meta\b[^>]*property=["\']og:url["\'][^>]*content=["\']([^"\']+)', page, re.I)
+    url = html.unescape(m.group(1)) if m else ''
+    return page, url if url.startswith(('http://', 'https://')) and '//localhost' not in url else ''
+
+
+def save_saved_page(path, args):
+    """A page the user saved in their browser → docs/, as if read from its link (--source, else the
+    address in the file)."""
+    page, found = read_saved_page(path)
+    url = args.source or found
+    if not url:
+        print('The saved page names no address: pass its link with --source <url>.', file=sys.stderr)
+    d = parse_page(page, url or 'file://' + quote(path))
+    if not usable(d):
+        print(f'No usable text in {path}', file=sys.stderr)
+        return
+    save_web(url or path, args, d, 'saved')
 
 
 def save_web(url, args, d, used_method):
@@ -10341,7 +10542,9 @@ def main(argv=None):
     if ENABLE_PAPER and is_paper_url(url):
         return save_paper(url, args, academia_doi)   # takes its slot once it has the paper
     _processing_slot()
-    if is_pdf_url(url):
+    if os.path.isabs(url) and url.lower().endswith(_SAVED_PAGE):
+        return save_saved_page(url, args)
+    if os.path.isabs(url) and is_pdf_url(url):
         return save_pdf(url, args)
     if ENABLE_PODCAST and is_apple_podcast(url):
         return save_podcast(url, args)
@@ -10359,17 +10562,18 @@ def main(argv=None):
             print(f'No usable text in this archived copy: {url}', file=sys.stderr)
             return
         return save_web(archived[2] or url, args, d, used_method)
-    elif target := refresh_target(url):
-        print(f'Page redirects to {target} — following...', file=sys.stderr)
-        return main([target if a == raw_url else a for a in argv])
     elif args.method:
         d, used_method = fetch_for_method(url, args.method)
     else:
         d, used_method, target = fetch_article(url)
         if target:
-            kind = 'DOI ' + target.split('doi.org/', 1)[1] if 'doi.org/' in target else 'its PDF'
-            print(f'Scholarly page detected — using {kind}...', file=sys.stderr)
+            kind = ('DOI ' + target.split('doi.org/', 1)[1] if 'doi.org/' in target else
+                    'its PDF' if target in _PDF_URLS else None)
+            print(f'Scholarly page detected — using {kind}...' if kind else f'Page redirects to {target} — following...',
+                  file=sys.stderr)
             return main([target if a == raw_url else a for a in argv])
+    if d.get('pdf'):   # the link gave a PDF, whatever its address looks like
+        return save_pdf(url, args)
     save_web(url, args, d, used_method)
 
 if __name__ == '__main__':
