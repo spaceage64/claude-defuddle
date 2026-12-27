@@ -6625,9 +6625,10 @@ def _rfc_v3_markdown(page, number):
     """Markdown from a newer RFC's HTML (xml2rfc v3), parsed by defuddle after clean-up."""
     page = re.sub(r'<a[^>]*class="[^"]*(?:pilcrow|toplink)[^"]*"[^>]*>.*?</a>', '', page, flags=re.S)   # ¶ and ▲
     page = re.sub(r'<a[^>]*class="[^"]*selfRef[^"]*"[^>]*>(.*?)</a>', r'\1', page, flags=re.S)
-    # People's names and the authors' addresses, which defuddle drops as bylines: names as plain
-    # text, the addresses section taken out here and added after the body, one line per entry
+    # People's names, dates and the authors' addresses, which defuddle drops as bylines: names and
+    # dates as plain text, the addresses section taken out here and added after the body, one line per entry
     page = re.sub(r'<span class="contact-name">(.*?)</span>', lambda m: re.sub(r'\s+', ' ', m.group(1)), page, flags=re.S)
+    page = re.sub(r'<time\b[^>]*>(.*?)</time>', r'\1', page, flags=re.S)   # a reference's date, at the end of the page
     clean = lambda t: re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', t))).strip()
     authors = ''
     if m := re.search(r'<section id="[^"]+">\s*<h2 id="name-authors?-address(?:es)?">(.*?)</h2>(.*?)</section>', page, re.S):
