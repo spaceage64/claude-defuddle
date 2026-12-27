@@ -7816,6 +7816,9 @@ def parse_page(page, url, original=None):
     content = d.get('content') or ''
     if archived:
         content = re.sub(r'(!\[[^\]]*\]\()?' + _ARCHIVE_PREFIX.pattern, lambda m: m.group(0) if m.group(1) else '', content)
+        # the page's relative links, resolved against the archive's own address: back to the site
+        site = '{0.scheme}://{0.netloc}/'.format(urlparse(original))
+        content = re.sub(r'\]\(https?://(?:web\.archive\.org|arquivo\.pt)/(?!web/|wayback/|noFrame/)', '](' + site, content)
     d['content'] = resolve_wikilink_images(content, original)
     d['wordCount'] = len(d['content'].split())
     if not d.get('site') or 'archive' in d['site'].lower():
@@ -8521,7 +8524,8 @@ _BLOCK_PAGES = [
     (re.compile(rb'Undeclared Automated Tool', re.I),
      'the site wants scripts to say who they are (set CONTACT_NAME and CONTACT_EMAIL)'),
     (re.compile(rb'<title>\s*DDoS-Guard', re.I), "DDoS-Guard's browser check"),
-    (re.compile(rb'<title>\s*(?:Checking your browser|Preparing to download \.\.\.)', re.I), 'a browser check'),
+    (re.compile(rb'<title>\s*(?:Checking your browser|Preparing to download \.\.\.)|namedItem\("solution"\)', re.I),
+     'a browser check'),
 ]
 
 _REFUSED = {}   # url → why each step failed ('chrome: Cloudflare's browser check'), for the report
