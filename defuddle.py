@@ -6508,8 +6508,9 @@ def _rfc_text_markdown(page, number):
             flush()
             in_code = False
             level, sid, title = int(m.group(1)), m.group(2), re.sub(r'\s+', ' ', m.group(3)).strip()
-            if level == 1:
-                continue                                # the RFC's title: it is the note's title
+            if level == 1:                              # the RFC's title: it is the note's title,
+                started = True                          # and the header above it ends there
+                continue
             section = title
             if sid:
                 headings[sid] = title
