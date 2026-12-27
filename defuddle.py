@@ -8,7 +8,7 @@ Usage:
         --url "<url>" --project "<project>" --created "YYYY-MM-DD"
 """
 
-import sys, json, re, argparse, subprocess, os, html, glob, shutil, shlex, tempfile, time, unicodedata, base64, difflib, gzip, random, plistlib, zipfile, inspect
+import sys, json, re, argparse, bisect, subprocess, os, html, glob, shutil, shlex, tempfile, time, unicodedata, base64, difflib, gzip, random, plistlib, zipfile, inspect
 from urllib.parse import urlparse, urlunparse, quote, unquote, urljoin, urlencode
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
@@ -6343,7 +6343,7 @@ def _rfc_link(href, text, number, headings, refs):
     if m := re.match(r'(?:\./|https?://www\.rfc-editor\.org/rfc/)?rfc(\d+)(?:\.\w+)?(#.*)?$', href):
         return f'[{text}]({_RFC_HTML.format(int(m.group(1)))}{m.group(2) or ""})'
     if href.startswith('#'):
-        target = headings.get(href[1:]) or refs.get(href[1:])
+        target = headings.get(href[1:].replace('\\_', '_')) or refs.get(href[1:].replace('\\_', '_'))
         if target:
             return f'[[#{target}|{text}]]'
         return f'[{text}]({_RFC_HTML.format(number)}{href})'
@@ -6623,8 +6623,18 @@ def _rfc_text_markdown(page, number):
 
 def _rfc_v3_markdown(page, number):
     """Markdown from a newer RFC's HTML (xml2rfc v3), parsed by defuddle after clean-up."""
-    page = re.sub(r'<a[^>]*class="[^"]*pilcrow[^"]*"[^>]*>.*?</a>', '', page, flags=re.S)
+    page = re.sub(r'<a[^>]*class="[^"]*(?:pilcrow|toplink)[^"]*"[^>]*>.*?</a>', '', page, flags=re.S)   # ¶ and ▲
     page = re.sub(r'<a[^>]*class="[^"]*selfRef[^"]*"[^>]*>(.*?)</a>', r'\1', page, flags=re.S)
+    # People's names and the authors' addresses, which defuddle drops as bylines: names as plain
+    # text, the addresses section taken out here and added after the body, one line per entry
+    page = re.sub(r'<span class="contact-name">(.*?)</span>', lambda m: re.sub(r'\s+', ' ', m.group(1)), page, flags=re.S)
+    clean = lambda t: re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', t))).strip()
+    authors = ''
+    if m := re.search(r'<section id="[^"]+">\s*<h2 id="name-authors?-address(?:es)?">(.*?)</h2>(.*?)</section>', page, re.S):
+        cards = ['\n'.join(_rfc_md_escape(t) for d in re.findall(r'<div\b[^>]*>(.*?)</div>', card, re.S) if (t := clean(d)))
+                 for card in re.findall(r'<address\b[^>]*>(.*?)</address>', m.group(2), re.S)]
+        authors = f'## {_rfc_md_escape(clean(m.group(1)))}\n\n' + '\n\n'.join(c for c in cards if c)
+        page = page[:m.start()] + page[m.end():]
     # Section and reference targets: heading text by id
     headings, refs = {}, {}
     for sec in re.finditer(r'<section id="([^"]+)">\s*<h(\d)[^>]*>(.*?)</h\2>', page, re.S):
@@ -6632,6 +6642,9 @@ def _rfc_v3_markdown(page, number):
         headings[sec.group(1)] = title
         if m := re.search(r'id="(name-[^"]+)"', sec.group(0)):
             headings[m.group(1)] = title
+    for m in re.finditer(r'<div id="([^"]+)">\s*<section id="([^"]+)">', page):   # a named anchor around a section
+        if m.group(2) in headings:
+            headings.setdefault(m.group(1), headings[m.group(2)])
     for dl in re.finditer(r'<dl class="references">(.*?)</dl>', page, re.S):
         heads = list(re.finditer(r'<h(\d)[^>]*>(.*?)</h\1>', page[max(0, dl.start() - 3000):dl.start()], re.S))
         if not heads:
@@ -6639,6 +6652,13 @@ def _rfc_v3_markdown(page, number):
         title = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', '', heads[-1].group(2)))).strip()
         for rid in re.findall(r'<dt id="([^"]+)"', dl.group(1)):
             refs[rid] = title
+    # Any other target (a table, figure or paragraph): the section it is in
+    starts = [(sec.start(), headings[sec.group(1)]) for sec in re.finditer(r'<section id="([^"]+)">', page)
+              if sec.group(1) in headings]
+    for tid in re.finditer(r'\bid="([^"]+)"', page):
+        if tid.group(1) not in headings and tid.group(1) not in refs and \
+                (i := bisect.bisect(starts, (tid.start(), '\uffff'))):
+            headings[tid.group(1)] = starts[i - 1][1]
     page = re.sub(r'<a\s[^>]*href="(#[^"]*)"[^>]*>(.*?)</a>',
                   lambda m: '\ue000' + m.group(1) + '\ue001' + html.unescape(re.sub(r'<[^>]+>', '', m.group(2))).strip() + '\ue002',
                   page, flags=re.S)
@@ -6664,7 +6684,7 @@ def _rfc_v3_markdown(page, number):
     md = d.get('content') or ''
     md = _LINK.sub(lambda m: _rfc_link(m.group(1), m.group(2), number, headings, refs), md)
     md = re.sub('\ue003[^\ue004]*?RFC section heading (\\d+)\ue004', lambda m: heads[int(m.group(1))], md)
-    return (front + '\n\n' if front else '') + md.lstrip()
+    return (front + '\n\n' if front else '') + md.strip() + ('\n\n' + authors if authors else '')
 
 
 def rfc_markdown(number):
