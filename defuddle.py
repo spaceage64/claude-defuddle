@@ -8253,6 +8253,24 @@ def md_source(url, got):
             content = re.sub(r'(\]\(https?://' + re.escape(original_netloc) + r'/[^)\s#]+?)\.md(?=[)#])',
                              r'\1', content)
 
+        # Relative image links → the page's own copy of the image (docs builds rename them, e.g.
+        # Docusaurus's name-<hash>.png), else the address relative to the .md file
+        page_imgs = {}
+        for s in re.findall(r'<img\b[^>]*?\bsrc=["\']?([^"\'\s>]+)', raw, re.I):
+            s = urljoin(final_url or url, html.unescape(s))
+            page_imgs.setdefault(unquote(urlparse(s).path.rsplit('/', 1)[-1]), s)
+
+        def _absolute(m):
+            src = m.group(2)
+            if urlparse(src).scheme or src.startswith(('//', '#')):
+                return m.group(0)
+            name = unquote(src.split('#')[0].split('?')[0].rsplit('/', 1)[-1])
+            stem, ext = os.path.splitext(name)
+            hashed = re.compile(re.escape(stem) + r'-[0-9a-f]{6,}' + re.escape(ext), re.I)
+            found = page_imgs.get(name) or next((v for k, v in page_imgs.items() if hashed.fullmatch(k)), None)
+            return m.group(1) + (found or urljoin(md_url, src))
+        content = re.sub(r'(!\[[^\]]*\]\()([^)\s]+)', _absolute, content)
+
         # Resolve ![[image.ext]] wikilinks using base path + Assets/
         base_m = re.match(r'(https?://[^/]+/[^/]+/[a-f0-9]+/)', md_url)
         if base_m:
