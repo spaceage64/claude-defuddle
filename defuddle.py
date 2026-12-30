@@ -3988,7 +3988,11 @@ def _run_marker(cmd):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print('marker: waiting for another conversion to finish...', file=sys.stderr, flush=True)
+            had_slot = bool(_SLOT)
+            _release_slot()   # waiting isn't converting: other runs (a web page) can use the slot meanwhile
             fcntl.flock(lock, fcntl.LOCK_EX)
+            if had_slot:
+                _processing_slot()
     except (ImportError, OSError):   # Windows, or no cache folder: run without waiting
         pass
     _wait_for_memory('marker run')
