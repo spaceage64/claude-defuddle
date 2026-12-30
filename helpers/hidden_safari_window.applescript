@@ -1,4 +1,4 @@
--- Hidden Safari Window — defuddle's hidden Safari window (SAFARI_LOAD, macOS), and the user's own
+-- hidden_safari_window.applescript — defuddle's hidden Safari window (SAFARI_LOAD, macOS), and the user's own
 -- Safari tab when a page shows a human check. defuddle runs it as
 --     osascript - MODE URL SITE [MORE...]
 -- with this text on stdin, STATE_JS replaced by the JavaScript that says what a page is:

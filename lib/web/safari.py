@@ -74,9 +74,9 @@ _SAFARI_STATE_JS = """(function () {
   var html = document.documentElement.outerHTML.slice(0, 30000);
   return CHECKS.some(function (c) { return new RegExp(c, 'i').test(html) }) ? 'check' : 'loaded';
 })()""".replace('CHECKS', json.dumps([p.pattern.decode() for p, _, person in checks._BLOCK_PAGES if person]))
-# The AppleScript: helpers/Hidden Safari Window.applescript, given to osascript on stdin with STATE_JS
+# The AppleScript: helpers/hidden_safari_window.applescript, given to osascript on stdin with STATE_JS
 # filled in.
-with open(programs.helper('Hidden Safari Window.applescript'), encoding='utf-8') as _f:
+with open(programs.helper('hidden_safari_window.applescript'), encoding='utf-8') as _f:
     _SAFARI_SCRIPT = _f.read().replace('STATE_JS', _SAFARI_STATE_JS.replace('\\', '\\\\').replace('"', '\\"').replace('\n', ' '))
 _SAFARI_WINDOW = os.path.join(tempfile.gettempdir(), 'defuddle-safari-window')   # its id, between runs
 
