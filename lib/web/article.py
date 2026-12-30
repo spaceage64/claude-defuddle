@@ -3,8 +3,8 @@
 import html, re, sys
 from urllib.parse import quote, urljoin
 from lib.config import ENABLE_PAPER, ENABLE_YOUTUBE, MIN_WORDS
-from lib import jobs, llm, notes, paper_meta, vault, yt
-from lib.web import archives, checks, handoff, http, ladder, parse
+from lib import jobs, llm, notes, paper_meta, state, vault, yt
+from lib.web import archives, checks, handoff, ladder, parse
 
 
 def build_article(d, url, project, created, method=None):
@@ -62,7 +62,6 @@ def build_article(d, url, project, created, method=None):
 
 
 _REFRESH = re.compile(r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+content=["\']\s*0\s*[;,]\s*url\s*=\s*([^"\'>]+)', re.I)
-_REFRESH_SEEN = set()
 
 
 def fetch_article(url, only=None):
@@ -74,27 +73,27 @@ def fetch_article(url, only=None):
     states carries over to later steps, whose copies (archived previews) often don't state it.
     When every step gives only a preview, the longest is returned with a warning.
     Returns (d, used_method, target): d is {'pdf': True} for a PDF (its Got waits in
-    _FETCHED_PDF); target is the page, paper or PDF to continue with, else None."""
+    state.fetched_pdf); target is the page, paper or PDF to continue with, else None."""
     previews, stated, first = [], 0, []
-    _REFRESH_SEEN.add(url)
+    state.refresh_seen.add(url)
 
     def take(got):
         nonlocal stated
-        method, live = got['via'], not got['archive_url']
-        if http.is_pdf(got):
-            ladder._FETCHED_PDF[url] = got
+        method, live = got.via, not got.archive_url
+        if got.is_pdf():
+            state.fetched_pdf[url] = got
             return {'pdf': True}, method, None
-        page = http.got_text(got)
+        page = got.text()
         if live and not first:   # the live page's own redirects and sources, checked once
             first.append(1)
             m = _REFRESH.search(page[:65536])
-            target = m and urljoin(got['url'], html.unescape(m.group(1).strip()))
-            if target and target not in _REFRESH_SEEN:
+            target = m and urljoin(got.url, html.unescape(m.group(1).strip()))
+            if target and target not in state.refresh_seen:
                 return {}, None, target
             candidate = parse.md_source(url, got)
             if checks.usable(candidate):
                 return candidate, method, None
-        candidate = parse.parse_page(page, got['url'] if live else got['archive_url'], url)
+        candidate = parse.parse_page(page, got.url if live else got.archive_url, url)
         if live and ENABLE_PAPER:   # repositories, preprint servers, ...: continue as the paper or its PDF
             target = paper_meta.academic_target(candidate.get('metaTags'), url)
             if target and target != url:
@@ -103,8 +102,8 @@ def fetch_article(url, only=None):
             candidate['declaredWords'] = stated = max(stated, candidate.get('declaredWords')
                                                       or checks.declared_words(candidate, page))
         if checks.usable(candidate):
-            return archives._with_archive(candidate, got['archive_url']) if got['archive_url'] else candidate, method, None
-        previews.append((archives._with_archive(candidate, got['archive_url']) if got['archive_url'] else candidate, method))
+            return archives._with_archive(candidate, got.archive_url), method, None
+        previews.append((archives._with_archive(candidate, got.archive_url), method))
         return None
 
     found = ladder.ladder(url, take, only=only, load=True)

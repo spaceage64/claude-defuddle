@@ -879,7 +879,7 @@ def mathjax_errors(formulas):
                 return None
         script = os.path.join(folder, 'check.js')
         if not os.path.exists(script) or open(script, encoding='utf-8').read() != _MATHJAX_CHECK:
-            with open(script, 'w', encoding='utf-8') as f:
+            with open(script, 'w', encoding='utf-8', newline='\n') as f:
                 f.write(_MATHJAX_CHECK)
         r = subprocess.run(['node', script], input=json.dumps(formulas), capture_output=True, text=True, timeout=300)
         errors = json.loads(r.stdout)

@@ -137,48 +137,57 @@ def html_to_markdown(html_str):
     return html_str.strip()
 
 
+def page_dict(content, url, title='', **more):
+    """A page as the parser gives one (content, wordCount, title, site, author, published), for text
+    got another way: the site is url's, no author or date unless more has them."""
+    return {'content': content, 'wordCount': len(content.split()), 'title': title,
+            'site': links.site_name(url), 'author': '', 'published': '', **more}
+
+
+def html_title(page):
+    """The text of a page's <title>, or ''."""
+    m = re.search(r'<title[^>]*>(.*?)</title>', page, re.IGNORECASE | re.DOTALL)
+    return html.unescape(re.sub(r'<[^>]+>', '', m.group(1))).strip() if m else ''
+
+
+def img_sources(page, base):
+    """The addresses of a page's <img> elements, absolute (against base), without inline data: images."""
+    found = (html.unescape(s) for s in re.findall(r'<img\b[^>]*?\bsrc=["\']?([^"\'\s>]+)', page, re.I))
+    return [urljoin(base, s) for s in found if not s.startswith('data:')]
+
+
+# An Obsidian image embed, ![[name.png]] (Obsidian Publish pages, a site's .md source)
+_WIKILINK_IMAGE = re.compile(r'!\[\[([^\]]+\.(?:png|jpg|jpeg|gif|webp|svg|avif))\]\]', re.IGNORECASE)
+
+
 def html_as_markdown(page, url):
     """A page's HTML converted to markdown by stripping its scripts and tags, for pages the parser
     finds nothing in (plain text served as HTML, odd markup). A defuddle-style dict."""
     raw = resolve_img_tags(page, url)
     # Prefer <title> (browser tab, more descriptive) over <h1> (often too generic)
-    title_m = re.search(r'<title[^>]*>(.*?)</title>', raw, re.IGNORECASE | re.DOTALL)
-    title = html.unescape(re.sub(r'<[^>]+>', '', title_m.group(1))).strip() if title_m else ''
+    title = html_title(raw)
     if not title:
         h1_m = re.search(r'<h1[^>]*>(.*?)</h1>', raw, re.IGNORECASE | re.DOTALL)
         if h1_m:
             title = html.unescape(re.sub(r'<[^>]+>', '', h1_m.group(1))).strip()
-    content = html_to_markdown(raw)
-    return {'content': content, 'wordCount': len(content.split()), 'title': title,
-            'site': re.sub(r'^www\.', '', urlparse(url).netloc), 'author': '', 'published': ''}
+    return page_dict(html_to_markdown(raw), url, title)
 
 
 def resolve_wikilink_images(content, url):
     """Replace Obsidian ![[image.ext]] wikilinks with real URLs.
     Fetches the page with a browser UA to extract <img> src attributes and map them by filename."""
-    wikilink_pattern = re.compile(r'!\[\[([^\]]+\.(?:png|jpg|jpeg|gif|webp|svg|avif))\]\]', re.IGNORECASE)
-    if not wikilink_pattern.search(content):
+    if not _WIKILINK_IMAGE.search(content):
         return content
     try:
         result = http.curl(url, '-A', BROWSER_UA, max_time=25)
         html_str = result.stdout.decode('utf-8', errors='replace')
-        img_map = {}
-        for img_m in re.finditer(r'<img[^>]*/?>',  html_str, re.IGNORECASE):
-            src_m = re.search(r'src=["\']([^"\']+)["\']', img_m.group(0), re.IGNORECASE)
-            if src_m:
-                src = src_m.group(1)
-                if src.startswith('data:'):
-                    continue
-                if not src.startswith(('http://', 'https://')):
-                    src = urljoin(url, src)
-                filename = os.path.basename(urlparse(src).path).lower()
-                if filename:
-                    img_map[filename] = src
+        img_map = {os.path.basename(urlparse(src).path).lower(): src for src in img_sources(html_str, url)}
+        img_map.pop('', None)
         def _replace(m):
             filename = m.group(1)
             resolved = img_map.get(filename.lower())
             return f'![{filename}]({resolved})' if resolved else m.group(0)
-        return wikilink_pattern.sub(_replace, content)
+        return _WIKILINK_IMAGE.sub(_replace, content)
     except Exception:
         return content
 
@@ -188,10 +197,7 @@ def _names_site(text, host, only=False):
     en.wikipedia.org) or its initials (Dictionary of Irish Biography for dib.ie). only: text is
     nothing but that name."""
     words = re.findall(r'[^\W_]+', text.lower())
-    name = re.sub(r'^www\d?\.', '', host.lower()).split('.')
-    while len(name) > 2 and name[-2] in ('co', 'com', 'org', 'net', 'ac', 'gov', 'edu'):   # bbc.co.uk
-        name.pop()
-    name = name[-2] if len(name) > 1 else name[0]
+    name = links.domain(host).split('.')[0]
     initials = ''.join(w[0] for w in words if w not in ('of', 'the', 'and', 'for', 'de', 'la'))
     joined = ''.join(words)
     return len(name) > 1 and (name in (joined, initials) if only else name in joined or name == initials)
@@ -224,8 +230,8 @@ def parse_page(page, url, original=None):
     if d.get('site') and _names_site(d.get('title', ''), host, only=True) and not _names_site(d['site'], host):
         d['title'], d['site'] = d['site'], d['title']   # 'Boyle, Roger | Dictionary of Irish Biography', split the wrong way
     if not d.get('site') or 'archive' in d['site'].lower():
-        d['site'] = re.sub(r'^www\.', '', urlparse(original).netloc)
-    if re.match(r'https?://archive\.(?:is|ph|today|li|vn|md|fo)/', url):
+        d['site'] = links.site_name(original)
+    if re.match(r'https?://' + links.ARCHIVE_TODAY + '/', url):
         d = archives.clean_archive_content(d, original)
     return d
 
@@ -264,7 +270,7 @@ def md_source(url, got):
     Obsidian Publish's preloadPage source. Resolves wikilink images using the same base path.
     Returns a defuddle-style dict or None."""
     try:
-        raw, final_url = http.got_text(got), got['url']
+        raw, final_url = got.text(), got.url
 
         # Only the page's own source: docs sites also link other pages' .md files (and paywall
         # redirect pages random GitHub/CDN ones). Error pages are rejected below.
@@ -274,10 +280,10 @@ def md_source(url, got):
 
         # Fetch the raw .md file (an HTML error page is not markdown)
         for md_url in [own_md] + publish_md[:1]:
-            md = got['get'](md_url, 25)
-            if md and md['status'] == 200 and 'html' not in md['headers'].get('content-type', '') \
-                    and not http.is_pdf(md):
-                body = http.got_text(md)
+            md = got.get(md_url, 25)
+            if md and md.status == 200 and 'html' not in md.headers.get('content-type', '') \
+                    and not md.is_pdf():
+                body = md.text()
                 break
         else:
             return None
@@ -297,8 +303,7 @@ def md_source(url, got):
         # Relative image links → the page's own copy of the image (docs builds rename them, e.g.
         # Docusaurus's name-<hash>.png), else the address relative to the .md file
         page_imgs = {}
-        for s in re.findall(r'<img\b[^>]*?\bsrc=["\']?([^"\'\s>]+)', raw, re.I):
-            s = urljoin(final_url or url, html.unescape(s))
+        for s in img_sources(raw, final_url or url):
             page_imgs.setdefault(unquote(urlparse(s).path.rsplit('/', 1)[-1]), s)
 
         def _absolute(m):
@@ -316,11 +321,7 @@ def md_source(url, got):
         base_m = re.match(r'(https?://[^/]+/[^/]+/[a-f0-9]+/)', md_url)
         if base_m:
             assets_base = base_m.group(1) + 'Assets/'
-            content = re.sub(
-                r'!\[\[([^\]]+\.(?:png|jpg|jpeg|gif|webp|svg|avif))\]\]',
-                lambda m: f'![{m.group(1)}]({assets_base}{quote(m.group(1), safe="")})',
-                content, flags=re.IGNORECASE
-            )
+            content = _WIKILINK_IMAGE.sub(lambda m: f'![{m.group(1)}]({assets_base}{quote(m.group(1), safe="")})', content)
 
         # Extract title from first # heading outside code blocks (a "# comment" in code is not one)
         title_m = next((m for m in re.finditer(r'^#\s+(.+)$', content, re.MULTILINE)
@@ -334,14 +335,6 @@ def md_source(url, got):
             rest = content[title_m.end():].lstrip()
             content = before.rstrip() + '\n\n' + rest if len(before.split()) > 10 else rest
 
-        netloc = urlparse(url).netloc
-        return {
-            'content': content,
-            'wordCount': len(content.split()),
-            'title': title,
-            'site': re.sub(r'^www\.', '', netloc),
-            'author': '',
-            'published': '',
-        }
+        return page_dict(content, url, title)
     except Exception:
         return None

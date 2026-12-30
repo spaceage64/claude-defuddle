@@ -1,10 +1,10 @@
 """Safari (macOS): its cache, and the hidden window that loads a link."""
 
-import glob, html, json, os, re, subprocess, sys, tempfile, time
+import glob, json, os, subprocess, sys, tempfile, time
 from urllib.parse import urlparse
-from lib.config import BROWSER_WAIT, SAFARI_LOAD
-from lib import jobs
-from lib.web import bpc, checks, http
+from lib.config import SAFARI_LOAD
+from lib import files, jobs, state
+from lib.web import bpc, checks, http, links, parse
 
 
 # Safari's (WebKit's) disk cache: one record per resource, named by a hash of its key, under
@@ -213,13 +213,11 @@ on run argv
 end run
 """.replace('STATE_JS', _SAFARI_STATE_JS.replace('\\', '\\\\').replace('"', '\\"').replace('\n', ' '))
 _SAFARI_WINDOW = os.path.join(tempfile.gettempdir(), 'defuddle-safari-window')   # its id, between runs
-_SAFARI_LOADED = set()
-_SAFARI_PAGES = {}   # url → what the hidden window got for it ({'state', 'url', 'html'})
 
 
 def _safari(mode, url, *more, timeout=60):
     """Run _SAFARI_SCRIPT in mode on url: its output, or None (printing why) when it fails."""
-    site = urlparse(url).netloc.lower().removeprefix('www.')
+    site = links.host(url)
     try:
         r = subprocess.run(['osascript', '-', mode, url, site, *more], input=_SAFARI_SCRIPT,
                            capture_output=True, text=True, timeout=timeout)
@@ -244,15 +242,14 @@ def safari_load(url, again=False):
     """SAFARI_LOAD (macOS): load url in a hidden Safari window (see _SAFARI_SCRIPT), once per run
     (again: once more), so that Safari's cache has it and its images. One load at a time (a batch's
     links wait their turn). {'state', 'url', 'html'} (html: the page as shown, for 'ok'), or None."""
-    if not (SAFARI_LOAD and sys.platform == 'darwin') or (url in _SAFARI_LOADED and not again):
+    if not (SAFARI_LOAD and sys.platform == 'darwin') or (url in state.safari_loaded and not again):
         return None
-    _SAFARI_LOADED.add(url)
-    import fcntl
+    state.safari_loaded.add(url)
     referrer = bpc.bpc_headers(bpc.bpc_rule(url)).get('Referer', '')
     print('Loading it in a hidden Safari window' + (f', coming from {urlparse(referrer).netloc}' if referrer else '')
           + '...', file=sys.stderr, flush=True)
-    with open(_SAFARI_WINDOW, 'a+') as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+    with open(_SAFARI_WINDOW, 'a+', encoding='utf-8', newline='\n') as f:
+        files.lock(f)
         f.seek(0)
         out = _safari('load', url, f.read().strip() or '0', referrer, json.dumps(url), timeout=180)
         if out is None:
@@ -261,18 +258,17 @@ def safari_load(url, again=False):
         f.seek(0)
         f.truncate()
         f.write(window)
-    page = _SAFARI_PAGES[url] = _safari_page(out)
+    page = state.safari_pages[url] = _safari_page(out)
     return page
 
 
 def safari_problem(url):
     """Why the page the hidden window got for url isn't the content, for the report: one of
     _BLOCK_PAGES, else its title (e.g. "403 Forbidden"), else 'an empty page'."""
-    page = _SAFARI_PAGES.get(url) or {}
+    page = state.safari_pages.get(url) or {}
     shown = page.get('html') or ''
-    title = re.search(r'<title[^>]*>\s*([^<]{1,100}?)\s*</title>', shown, re.I)
-    return checks.blocked(http._got(200, url, {}, shown.encode())) or (f'"{html.unescape(title.group(1))}"' if title else
-                                                         'an empty page')
+    title = parse.html_title(shown)[:100]
+    return checks.blocked(http.Got(200, url, {}, shown.encode())) or (f'"{title}"' if title else 'an empty page')
 
 
 def safari_check(url):
@@ -282,14 +278,12 @@ def safari_check(url):
     ({'state', 'url', 'html'}), or None when they close the tab or the time is up."""
     print('Safari shows a human check (a captcha, a login): opened it in Safari for you. Pass it and defuddle '
           'goes on by itself; closing the tab skips it.', file=sys.stderr, flush=True)
-    jobs._release_slot()   # no converting while waiting for the user
     subprocess.run(['open', '-a', 'Safari', url], capture_output=True)
-    start, seen = time.time(), False
-    while not BROWSER_WAIT or time.time() < start + BROWSER_WAIT:
-        time.sleep(2)
+    seen = False
+    for waited in jobs.wait_for_user():
         state = _safari('state', url, timeout=30)
         if state == 'gone':
-            if seen or time.time() > start + 30:
+            if seen or waited > 30:
                 print('Its tab was closed: going on without it.', file=sys.stderr, flush=True)
                 return None
             continue

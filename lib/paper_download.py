@@ -1,10 +1,10 @@
 """Papers' PDFs: open copies, the shadow library and the Downloads folder."""
 
 import os, re, shlex, shutil, subprocess, sys, time, unicodedata
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 from lib.config import SHADOW_BASE_URL, SHADOW_WAIT
-from lib import jobs, paper_meta, vault
-from lib.web import ladder
+from lib import files, jobs, paper_meta, state, vault
+from lib.web import ladder, links
 
 
 def openalex_free(doi):
@@ -18,11 +18,9 @@ def openalex_free(doi):
     page = next((l.get('landing_page_url') or l.get('pdf_url') for l in locs if l.get('landing_page_url') or l.get('pdf_url')), None)
     return pdfs, page
 
-PDF_ORIGINAL_NAME = ''   # file name of the PDF as it was found (server, Downloads, local file): 'filename' field
 
-def _set_pdf_name(name):
-    global PDF_ORIGINAL_NAME
-    PDF_ORIGINAL_NAME = os.path.basename(name or '').strip()
+def set_pdf_name(name):
+    state.pdf_name = os.path.basename(name or '').strip()
 
 def _download_pdf(url, tmp_dir, name='free.pdf'):
     """Download a PDF link; the path if it really is a PDF, else None."""
@@ -34,7 +32,7 @@ def _download_pdf(url, tmp_dir, name='free.pdf'):
     except OSError:
         ok = False
     if ok:
-        _set_pdf_name(server_name)
+        set_pdf_name(server_name)
     return path if ok else None
 
 def fetch_doi_pdf(doi, tmp_dir):
@@ -43,7 +41,7 @@ def fetch_doi_pdf(doi, tmp_dir):
     ctype, server_name = ladder.fetch_pdf(f'https://doi.org/{doi}', pdf_path, 20)
     if 'pdf' in ctype.lower() and \
             os.path.exists(pdf_path) and os.path.getsize(pdf_path) > 1000:
-        _set_pdf_name(server_name)
+        set_pdf_name(server_name)
         return pdf_path
     return None
 
@@ -146,8 +144,8 @@ _SHADOW_SITE = re.compile(r'sci-?hub|libgen|library\.lol|annas-archive|z-lib|zli
 def _known_site(url):
     """' (site)' for a page's site in progress messages: arxiv.org, rfc-editor.org, a publisher; '' for a
     shadow (SHADOW_BASE_URL's site, or one of the known ones), which the messages leave out."""
-    host = urlparse(url or '').netloc.lower().removeprefix('www.')
-    shadow = urlparse(SHADOW_BASE_URL or '').netloc.lower().removeprefix('www.')
+    host = links.host(url or '')
+    shadow = links.host(SHADOW_BASE_URL or '')
     if not host or (shadow and (host == shadow or host.endswith('.' + shadow))) or _SHADOW_SITE.search(host):
         return ''
     return f' ({host})'
@@ -176,7 +174,7 @@ def _claim_download(path, doi, label):
     done; afterwards the note and its PDF copy in the vault replace it. The 'filename' field keeps
     the name only for the free version (the publisher's own name); a shadow's name isn't the
     original. Returns the new path (the old one when renaming fails)."""
-    _set_pdf_name('' if label == 'shadow' else os.path.basename(path))
+    set_pdf_name('' if label == 'shadow' else os.path.basename(path))
     folder, stem = os.path.dirname(path), re.sub(r'[^\w.-]', '_', doi, flags=re.ASCII)
     for n in range(1, 100):
         new = os.path.join(folder, f'{stem}{f"-{n}" if n > 1 else ""}.pdf')
@@ -217,7 +215,7 @@ def wait_for_shadow_pdf(doi, title='', url=None, label='shadow'):
         return None
     start  = time.time()
     since  = min(start, float(os.environ.get('DEFUDDLE_BATCH_START') or start))
-    before = set(os.listdir(folder))
+    before = set(files.listdir(folder))
     # Saved already (in a batch, while other links ran): use it without opening the browser
     for name in sorted(before):
         path = os.path.join(folder, name)
@@ -247,7 +245,7 @@ def wait_for_shadow_pdf(doi, title='', url=None, label='shadow'):
     while not SHADOW_WAIT or time.time() < start + SHADOW_WAIT:
         time.sleep(2)
         try:
-            names = os.listdir(folder)
+            names = files.listdir(folder)
         except OSError:
             continue
         for name in names:

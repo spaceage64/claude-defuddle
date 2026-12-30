@@ -21,8 +21,8 @@ def read_saved_page(path):
             page = main.get('WebResourceData', b'').decode('utf-8', errors='replace')
         return page, main.get('WebResourceURL', '')
     with open(path, 'rb') as f:
-        got = http._got(200, '', {}, f.read())
-    page = http.got_text(got)
+        got = http.Got(200, '', {}, f.read())
+    page = got.text()
     m = re.search(r'<!-- saved from url=\(\d+\)(\S+?) ?-->', page[:2000]) or \
         re.search(r'<link\b[^>]*rel=["\']canonical["\'][^>]*href=["\']([^"\']+)', page, re.I) or \
         re.search(r'<link\b[^>]*href=["\']([^"\']+)["\'][^>]*rel=["\']canonical', page, re.I) or \

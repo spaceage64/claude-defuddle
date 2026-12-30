@@ -1,7 +1,7 @@
 """YouTube videos: transcripts, chapters and downloads."""
 
-import glob, html, json, os, re, shlex, subprocess, sys
-from lib import llm, notes
+import glob, html, json, os, re, shlex, subprocess, sys, tempfile
+from lib import files, llm, notes
 from lib.web import parse
 
 
@@ -284,12 +284,12 @@ def present_youtube(d, url):
 def fetch_vtt(url, vid_id, breaks=()):
     """Fetch VTT transcript via yt-dlp, preferring manual captions over auto-generated.
     Returns parsed transcript_body string or None."""
-    vtt_path = f'/tmp/yt_{vid_id}.en.vtt'
+    vtt_path = os.path.join(tempfile.gettempdir(), f'yt_{vid_id}.en.vtt')
     try:
         # Try manual captions first (better quality)
         subprocess.run(
             ['yt-dlp', '--write-sub', '--skip-download', '--sub-format', 'vtt',
-             '--sub-langs', 'en', '-o', f'/tmp/yt_{vid_id}', url],
+             '--sub-langs', 'en', '-o', os.path.join(tempfile.gettempdir(), f'yt_{vid_id}'), url],
             capture_output=True, text=True, timeout=60
         )
         if os.path.exists(vtt_path):
@@ -301,7 +301,7 @@ def fetch_vtt(url, vid_id, breaks=()):
         # Fall back to auto-generated captions
         subprocess.run(
             ['yt-dlp', '--write-auto-sub', '--skip-download', '--sub-format', 'vtt',
-             '--sub-langs', 'en', '-o', f'/tmp/yt_{vid_id}', url],
+             '--sub-langs', 'en', '-o', os.path.join(tempfile.gettempdir(), f'yt_{vid_id}'), url],
             capture_output=True, text=True, timeout=60
         )
         if os.path.exists(vtt_path):
@@ -314,7 +314,7 @@ def fetch_vtt(url, vid_id, breaks=()):
     except Exception:
         return None
     finally:
-        for f in glob.glob(f'/tmp/yt_{vid_id}.*'):
+        for f in sorted(glob.glob(os.path.join(tempfile.gettempdir(), f'yt_{vid_id}.*'))):
             try:
                 os.unlink(f)
             except Exception:
@@ -339,7 +339,7 @@ def download_youtube(url, save_dir, filename_base, video_quality=None, audio_qua
     out_dir = os.path.join(save_dir, sub)
     os.makedirs(out_dir, exist_ok=True)
     # Continue numbering after the highest existing file for this note
-    nums = [int(m.group(1)) for f in os.listdir(out_dir)
+    nums = [int(m.group(1)) for f in files.listdir(out_dir)
             if (m := re.match(rf'^{re.escape(filename_base)}-(\d{{3}})\.', f))]
     name = f'{filename_base}-{max(nums, default=0) + 1:03d}'
     out_path = os.path.join(out_dir, f'{name}.{ext}')
@@ -383,7 +383,7 @@ def download_youtube(url, save_dir, filename_base, video_quality=None, audio_qua
         if f != out_path:
             os.unlink(f)
     if not os.path.exists(out_path):
-        if not os.listdir(out_dir):
+        if not files.listdir(out_dir):
             os.rmdir(out_dir)
         return None
 

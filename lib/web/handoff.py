@@ -2,8 +2,8 @@
 
 import os, plistlib, re, subprocess, sys, time
 from lib.config import SCRIPT, BROWSER_WAIT
-from lib import jobs, vault
-from lib.web import checks, imitate, ladder, safari, saved
+from lib import files, jobs, state, vault
+from lib.web import checks, imitate, ladder, links, safari, saved
 
 
 def open_for_user(url):
@@ -16,7 +16,7 @@ def open_for_user(url):
     if checks.page_gone(url):
         print('The page doesn\'t exist (HTTP 404 on every step): not opening it in your browser.', file=sys.stderr)
         return
-    if page := safari._SAFARI_PAGES.get(url):   # Safari had it: the user's browser wouldn't show more
+    if page := state.safari_pages.get(url):   # Safari had it: the user's browser wouldn't show more
         if page['state'] != 'check':   # (a check the user didn't pass has said so already)
             print(f'Safari couldn\'t load it either ({safari.safari_problem(url)}): not opening it in your browser.',
                   file=sys.stderr)
@@ -32,7 +32,7 @@ def open_for_user(url):
     limit = f'up to {BROWSER_WAIT // 60} min' if BROWSER_WAIT >= 120 else \
         f'up to {BROWSER_WAIT} s' if BROWSER_WAIT else 'with no time limit'
     print(f'Opened in your browser: {url}\n'
-          + ('A hidden Safari window didn\'t get it either. Save it there: ' if url in safari._SAFARI_LOADED else
+          + ('A hidden Safari window didn\'t get it either. Save it there: ' if url in state.safari_loaded else
              'In Safari it is enough to let it load (scroll through it for its images). Otherwise save it there: '
              if sys.platform == 'darwin' else 'Save it there: ')
           + f'with the defuddle browser extension, or save the page (or the PDF) to {shown}.\n'
@@ -63,7 +63,7 @@ def _browser_tabs():
 def _site_tabs(url):
     """How many of the browser's tabs are on url's site, or None when they can't be read."""
     tabs = _browser_tabs()
-    return None if tabs is None else sum(safari._cache_key(t)[0] == safari._cache_key(url)[0] for t in tabs)
+    return None if tabs is None else sum(links.host(t) == links.host(url) for t in tabs)
 
 
 def _where_from(path):
@@ -82,7 +82,7 @@ def _saved_download(url, folder, since, sizes):
     complete (no partial download beside it, the same size as 2 s before), or None. Its site comes
     from the address in the saved page or the browser's where-from note; a file that names none counts."""
     try:
-        names = os.listdir(folder)
+        names = files.listdir(folder)
     except OSError:
         return None
     for name in names:
@@ -104,7 +104,7 @@ def _saved_download(url, folder, since, sizes):
         except (OSError, ValueError, plistlib.InvalidFileException):
             continue
         sources = [s for s in sources if s]
-        if not sources or any(safari._cache_key(s)[0] == safari._cache_key(url)[0] for s in sources):
+        if not sources or any(links.host(s) == links.host(url) for s in sources):
             return path
     return None
 
@@ -115,19 +115,17 @@ def wait_in_browser(url, folder, before):
     process: on the link (the cache step reads it) or on the saved file with --source. Returns when
     its tab is closed (the tabs on the link's site, more than `before` once it opened, are back to
     `before`), or after BROWSER_WAIT s (0: no limit)."""
-    jobs._release_slot()   # no converting while waiting for the user
     start, sizes, seen = time.time(), {}, False
-    old = (ladder._cached(url, 0) or {}).get('body')   # a copy the steps already found unusable
+    old = getattr(ladder._cached(url, 0), 'body', None)   # a copy the steps already found unusable
 
     def found():
         got = ladder._cached(url, 0)
-        if got and got['body'] != old and not checks.blocked(got):
+        if got and got.body != old and not checks.blocked(got):
             _rerun(url, 'Safari has it now')
         if saved := _saved_download(url, folder, start, sizes):
             _rerun(saved, f'Saved: {saved}', source=url)
 
-    while not BROWSER_WAIT or time.time() < start + BROWSER_WAIT:
-        time.sleep(2)
+    for _ in jobs.wait_for_user():
         found()
         tabs = _site_tabs(url)
         if tabs is not None and before is not None and tabs > before:
@@ -144,7 +142,7 @@ def _rerun(link, why, source=None):
     """Run defuddle again in this process on link (the same arguments, the link replaced; source: as
     --source), now that the browser has it. Doesn't return."""
     argv = sys.argv[1:]
-    i = argv.index(_RAW_URL) if _RAW_URL in argv else 0
+    i = argv.index(state.raw_url) if state.raw_url in argv else 0
     argv[i:i + 1] = [link] + (['--source', source] if source else [])
     print(f'{why}: reading it again...', file=sys.stderr, flush=True)
     sys.stdout.flush()
@@ -152,4 +150,3 @@ def _rerun(link, why, source=None):
     os.execv(sys.executable, [sys.executable, SCRIPT] + argv)
 
 
-_RAW_URL = None   # the link as given (main), replaced by _rerun

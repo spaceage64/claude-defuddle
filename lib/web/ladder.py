@@ -1,8 +1,10 @@
 """The fetch ladder: each step in turn until one gives the page."""
 
 import re, shutil, subprocess, sys
+from dataclasses import replace
 from urllib.parse import quote, unquote, urlparse
 from lib.config import BROWSER_UA, CONTACT_EMAIL, CONTACT_NAME, INTERNET_ARCHIVE_API_KEY
+from lib import state
 from lib.web import archives, article, bpc, checks, http, imitate, safari
 
 
@@ -14,8 +16,7 @@ from lib.web import archives, article, bpc, checks, http, imitate, safari
 # then as Google's crawler, then the copy in Safari's cache (a page or image the user opened there;
 # macOS), then from the archives. Images take the same ladder, with archived copies of the file only. Each answer is checked the same way
 # (blocked()); what came back (a PDF, a page) decides what happens next, not the link's ending.
-# A Got is one answer: {'status', 'url' (after redirects), 'headers' (lower-case names), 'body'
-# (bytes), 'via' (the step), 'archive_url' (the snapshot, for archived copies)}.
+# Each step's answer is an http.Got.
 
 CHROME = ('chrome', 'chrome', '')   # the newest Chrome profile
 
@@ -45,25 +46,25 @@ def _snapshot(find, raw=True):
             return None
         if not raw:
             got = http.curl_get(snapshot, max_time=max_time)
-            return got and dict(got, url=snapshot, archive_url=snapshot)
-        raw_url = re.sub(r'(/\d{14})[a-z_]*/', r'\1id_/', snapshot, count=1)
+            return got and replace(got, url=snapshot, archive_url=snapshot)
+        raw_url = archives.raw_snapshot(snapshot)
         if 'web.archive.org' not in snapshot:   # keeps the archive's status, so blocked() sees a 429
             got = http.curl_get(raw_url, max_time=max_time)
-            return got and dict(got, url=snapshot, archive_url=snapshot)
+            return got and replace(got, url=snapshot, archive_url=snapshot)
         body = archives.wayback_get(raw_url)
-        return http._got(200, snapshot, {}, body, archive_url=snapshot) if body else None
+        return http.Got(200, snapshot, {}, body, archive_url=snapshot) if body else None
     return get
 
 
 def _cached(url, max_time):
     """The cache step: the copy in Safari's cache of a link the user opened there."""
     body = safari.browser_cache([url]).get(url)
-    return http._got(200, url, {}, body) if body else None
+    return http.Got(200, url, {}, body) if body else None
 
 
 def _common_crawl(url, max_time):
     found = archives.common_crawl_page(url)
-    return http._got(200, url, {'content-type': found[0]}, found[1]) if found else None
+    return http.Got(200, url, {'content-type': found[0]}, found[1]) if found else None
 
 
 # The archives in the order tried: (step, get); the same step name may come twice (a snapshot,
@@ -79,7 +80,9 @@ ARCHIVE_STEPS = [
 # Images: only copies of the file itself that already exist (archive.is keeps pages, not files, and a
 # fresh capture per image would take minutes)
 IMAGE_ARCHIVE_STEPS = [ARCHIVE_STEPS[0]] + [s for s in ARCHIVE_STEPS if s[0] in ('arquivo', 'common-crawl')]
-STEPS = ['browser', 'chrome', 'contact', 'google', 'cache', 'wayback', 'archive-is', 'arquivo', 'common-crawl']
+LIVE_STEPS = ('browser', 'chrome', 'contact', 'google')       # the link itself, fetched in different guises
+ARCHIVE_NAMES = ('wayback', 'archive-is', 'arquivo', 'common-crawl')
+STEPS = [*LIVE_STEPS, 'cache', *ARCHIVE_NAMES]
 
 
 def ladder_steps(url, archives=True, headers=None):
@@ -106,10 +109,10 @@ def ladder_steps(url, archives=True, headers=None):
 def ladder(url, take, archives=True, max_time=25, only=None, headers=None, quiet=False, load=False):
     """Each step in turn (only: just the steps named) until take(got) returns a result, which is
     returned; take returns None to go on. Answers that blocked() refuses never reach take; the
-    reasons are kept in _REFUSED[url] (and printed unless quiet). archives and headers: see
+    reasons are kept in state.refused[url] (and printed unless quiet). archives and headers: see
     ladder_steps. load: when no step gave a result, load the link in a hidden Safari window
     (SAFARI_LOAD) and try the cache step once more. Returns None when no step gave a result."""
-    refused = checks._REFUSED.setdefault(url, [])
+    refused = state.refused.setdefault(url, [])
 
     def attempt(name, get):
         try:
@@ -118,7 +121,7 @@ def ladder(url, take, archives=True, max_time=25, only=None, headers=None, quiet
             got = None
         if not got:
             return None
-        got['via'], got['get'] = name, get
+        got.via, got.get = name, get
         if why := checks.blocked(got):
             if not quiet:
                 print(f'{name}: {why}', file=sys.stderr, flush=True)
@@ -136,33 +139,32 @@ def ladder(url, take, archives=True, max_time=25, only=None, headers=None, quiet
             if safari.cache_wait([url]) and (result := attempt('cache', _cached)) is not None:
                 return result
             if page['state'] == 'loaded':
-                return attempt('safari', lambda u, t: http._got(200, page['url'] or url, {'content-type': 'text/html; charset=utf-8'},
+                return attempt('safari', lambda u, t: http.Got(200, page['url'] or url, {'content-type': 'text/html; charset=utf-8'},
                                                            page['html'].encode()))
     return None
 
 
-_FETCHED_PDF = {}   # url → its Got, when the PDF came with the link's first fetch
 
 
 def fetch_pdf(url, path, max_time=60, archives=False, load=False):
     """Download the PDF at url to path through the ladder (archives: also from the archives; load:
     also from a hidden Safari window, see ladder). Returns (content type, file name the server gives it): the Content-Disposition name, else
     the last part of the final URL when it ends in .pdf; ('', '') when no step gave a PDF."""
-    got = _FETCHED_PDF.pop(url, None) or ladder(url, lambda g: g if http.is_pdf(g) else None, archives, max_time,
+    got = state.fetched_pdf.pop(url, None) or ladder(url, lambda g: g if g.is_pdf() else None, archives, max_time,
                                                  load=load)
     if not got:
         return '', ''
     with open(path, 'wb') as f:
-        f.write(got['body'])
-    names = re.findall(r'\bfilename\*?=(?:[\w-]+\'[\w-]*\')?"?([^";\r\n]+)', got['headers'].get('content-disposition', ''))
-    base = unquote(urlparse(got['url']).path.rsplit('/', 1)[-1])
+        f.write(got.body)
+    names = re.findall(r'\bfilename\*?=(?:[\w-]+\'[\w-]*\')?"?([^";\r\n]+)', got.headers.get('content-disposition', ''))
+    base = unquote(urlparse(got.url).path.rsplit('/', 1)[-1])
     return 'application/pdf', unquote(names[-1]).strip() if names else base if base.lower().endswith('.pdf') else ''
 
 
 def fetch_page(url, max_time=25):
     """(HTML, final URL) of the live page at url by the first step that isn't refused, or ('', url)."""
-    got = ladder(url, lambda g: g if not http.is_pdf(g) else None, archives=False, max_time=max_time)
-    return (http.got_text(got), got['url']) if got else ('', url)
+    got = ladder(url, lambda g: g if not g.is_pdf() else None, archives=False, max_time=max_time)
+    return (got.text(), got.url) if got else ('', url)
 
 
 def fetch_for_method(url, method):
@@ -172,7 +174,7 @@ def fetch_for_method(url, method):
     if method not in STEPS:
         return {}, method
     d, used, _ = article.fetch_article(url, only={method})
-    if not d and method in ('wayback', 'archive-is', 'arquivo', 'common-crawl'):
+    if not d and method in ARCHIVE_NAMES:
         print({'wayback': 'No Wayback Machine snapshot found for this URL'
                           + ('' if INTERNET_ARCHIVE_API_KEY else ' (Save Page Now needs Internet Archive keys)') + '.',
                'common-crawl': 'Not in the newest Common Crawl crawls.',

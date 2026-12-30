@@ -2,8 +2,8 @@
 
 import os, re, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
-from lib.config import SCRIPT, FETCH_JOBS, MIN_FREE_MEMORY, PARALLEL_JOBS
-from lib import paper_note
+from lib.config import SCRIPT, BROWSER_WAIT, FETCH_JOBS, MIN_FREE_MEMORY, PARALLEL_JOBS
+from lib import files, paper_note
 from lib.web import ladder
 
 
@@ -21,26 +21,23 @@ def _processing_slot():
     free memory (MIN_FREE_MEMORY). The slots are shared by every defuddle run on this computer, so
     batches started one after another, and single links, still convert PARALLEL_JOBS at a time.
     Links in a batch all start at once to fetch their paper or page (browser tabs open at the start)
-    and only then take a slot. Without fcntl (Windows) only the memory check applies."""
+    and only then take a slot."""
     global _SLOT
     if _SLOT:
         return
     try:
-        import fcntl
         folder = os.path.join(os.path.expanduser('~/.cache/defuddle'), 'slots')
         os.makedirs(folder, exist_ok=True)
-    except (ImportError, OSError):
+    except OSError:
         folder = None
     told = False
     while folder and not _SLOT:
         for i in range(max(1, PARALLEL_JOBS)):
             f = open(os.path.join(folder, f'slot-{i}'), 'w')
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if files.try_lock(f):
                 _SLOT = f   # held until this process ends or _release_slot
                 break
-            except BlockingIOError:
-                f.close()
+            f.close()
         else:
             if not told:
                 print('Waiting for a free processing slot (other defuddle runs are converting)...',
@@ -56,6 +53,17 @@ def _release_slot():
     if _SLOT:
         _SLOT.close()   # closing the file drops its lock
         _SLOT = None
+
+
+def wait_for_user(every=2):
+    """While the user does something in their browser (pass a check, let a page load, save it):
+    lets go of the processing slot (no converting while waiting), then yields the seconds waited
+    every `every` s, until BROWSER_WAIT s have passed (0: no limit)."""
+    _release_slot()
+    start = time.time()
+    while not BROWSER_WAIT or time.time() < start + BROWSER_WAIT:
+        time.sleep(every)
+        yield time.time() - start
 
 
 def _free_memory_percent():

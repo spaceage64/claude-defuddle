@@ -1,9 +1,8 @@
 """Bypass Paywalls Clean's site rules: user agent, referrer, headers."""
 
 import functools, json, os, random, re, sys, tempfile, time, zipfile
-from urllib.parse import urlparse
 from lib.config import BPC_SOURCE_URL, BPC_UPDATE_DAYS
-from lib.web import http
+from lib.web import http, links
 
 
 BPC_CACHE = '~/.cache/defuddle/bpc-sites.json'
@@ -115,7 +114,7 @@ def bpc_rules():
         return cached.get('sites', {})
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f'{path}.{os.getpid()}'
-    with open(tmp, 'w', encoding='utf-8') as f:
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
         json.dump({'source': BPC_SOURCE_URL, 'fetched': time.time(), 'sites': sites}, f)
     os.replace(tmp, path)
     return sites
@@ -123,9 +122,8 @@ def bpc_rules():
 
 def bpc_rule(url):
     """The bpc rule for url's domain or a parent domain, else {}."""
-    host = urlparse(url).netloc.lower().split(':')[0].removeprefix('www.')
     rules = bpc_rules()
-    parts = host.split('.')
+    parts = links.host(url).split('.')
     return next((rules[d] for d in ('.'.join(parts[i:]) for i in range(len(parts) - 1)) if d in rules), {})
 
 

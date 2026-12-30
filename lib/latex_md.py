@@ -1,7 +1,7 @@
 """arXiv LaTeX sources to Markdown."""
 
 import json, os, re, shutil, subprocess, sys, tempfile
-from lib import imaging, mdtext
+from lib import files, imaging, mdtext
 from lib.web import http
 
 
@@ -27,8 +27,8 @@ def get_arxiv_latex(arxiv_id, tmp_dir):
         except Exception:
             return None
     tex_files = []
-    for root, _, files in os.walk(extract_dir):
-        for fname in files:
+    for root, names in files.walk(extract_dir):
+        for fname in names:
             if not fname.endswith('.tex'):
                 continue
             fpath = os.path.join(root, fname)
@@ -921,12 +921,12 @@ def _render_pstex(name, source_dir, macros=''):
                 return None
             pstex = pstex.replace('{' + d + '}', '{' + pdf + '}')
         if shutil.which('tectonic'):
-            with open(os.path.join(tmp, 'figure.pstex_t'), 'w', encoding='utf-8') as f:
+            with open(os.path.join(tmp, 'figure.pstex_t'), 'w', encoding='utf-8', newline='\n') as f:
                 f.write(pstex)
             for extra in ('', macros):          # the paper's own macros only when the labels need them
                 doc = ('\\documentclass[border=2pt]{standalone}\n\\usepackage{graphicx,color,amsmath,amssymb}\n'
                        + extra + '\n\\begin{document}\n\\input{figure.pstex_t}\n\\end{document}\n')
-                with open(os.path.join(tmp, 'figure.tex'), 'w', encoding='utf-8') as f:
+                with open(os.path.join(tmp, 'figure.tex'), 'w', encoding='utf-8', newline='\n') as f:
                     f.write(doc)
                 try:
                     r = subprocess.run(['tectonic', '-X', 'compile', 'figure.tex'], cwd=tmp, capture_output=True, timeout=600)
@@ -939,7 +939,7 @@ def _render_pstex(name, source_dir, macros=''):
                     break
         print(f'WARNING: the labels of figure {base} were not typeset (' + ('Tectonic failed' if shutil.which('tectonic')
               else 'needs Tectonic: brew install tectonic') + '); the drawing is shown without them.', file=sys.stderr)
-        pdfs = [f for f in os.listdir(tmp) if f.endswith('.pdf') and f != 'figure.pdf']
+        pdfs = [f for f in files.listdir(tmp) if f.endswith('.pdf') and f != 'figure.pdf']
         if pdfs and imaging._rasterize(os.path.join(tmp, pdfs[0]), 'pdf', out):
             _FIGURE_LABELS[os.path.basename(out)] = figure_labels(out, pstex)
             return os.path.basename(out)
@@ -1303,7 +1303,7 @@ def latex_to_markdown(tex_path, tmp_dir, pdf=None):
             p = os.path.join(source_dir, fname)
             if os.path.exists(p):
                 return p
-        for fname in os.listdir(source_dir):
+        for fname in files.listdir(source_dir):
             if fname.endswith('.bbl'):
                 return os.path.join(source_dir, fname)
         return None
@@ -1325,7 +1325,7 @@ def latex_to_markdown(tex_path, tmp_dir, pdf=None):
         if name not in _FIGURE_LABELS and path:
             _FIGURE_LABELS[name] = figure_labels(path)
     pre_path = os.path.join(tmp_dir, 'preprocessed.tex')
-    with open(pre_path, 'w', encoding='utf-8') as f:
+    with open(pre_path, 'w', encoding='utf-8', newline='\n') as f:
         f.write(preprocessed)
     out_path = os.path.join(tmp_dir, 'out.md')
     cwd = os.path.dirname(tex_path)

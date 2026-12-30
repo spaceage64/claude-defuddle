@@ -3,8 +3,8 @@
 import argparse, os, re, sys
 from datetime import datetime
 from lib.config import ENABLE_PAPER, ENABLE_PODCAST, ENABLE_YOUTUBE, KEEP_PDF
-from lib import jobs, paper_meta, paper_note, pdf_convert, pdf_note, podcast, vault, yt
-from lib.web import archives, article, checks, handoff, ladder, links, page_images, saved
+from lib import jobs, paper_meta, paper_note, pdf_note, podcast, state, vault, yt
+from lib.web import archives, article, checks, ladder, links, page_images, saved
 
 
 def parse_args(argv):
@@ -70,13 +70,13 @@ def parse_args(argv):
     if args.video_quality is not None or args.audio_quality is not None:
         args.download = True
     args.book = args.as_type == 'book'
-    pdf_convert.AS_TYPE = args.as_type
-    pdf_convert.PDF_SOURCE = args.source if args.source and len(args.urls) == 1 else None
+    state.as_type = args.as_type
+    state.pdf_source = args.source if args.source and len(args.urls) == 1 else None
     if args.pages:
         m = re.fullmatch(r'\s*(\d+)\s*-\s*(\d+)\s*', args.pages)
         if not m or int(m.group(1)) > int(m.group(2)):
             parser.error('--pages needs a range like 305-393')
-        pdf_convert.PAGE_RANGE = f'{m.group(1)}-{m.group(2)}'
+        state.page_range = f'{m.group(1)}-{m.group(2)}'
     if args.keep_pdf is None:
         args.keep_pdf = KEEP_PDF
     if not args.created:
@@ -97,7 +97,7 @@ def main(argv=None):
         if os.environ.get('DEFUDDLE_BATCH_CHILD'):   # never a batch inside a batch: that multiplies
             sys.exit(f'Error: a batch link was given {len(args.urls)} links: {" ".join(args.urls)}')
         sys.exit(jobs.run_batch(args.urls, argv, args.per_link))
-    raw_url = handoff._RAW_URL = args.urls[0]
+    raw_url = state.raw_url = args.urls[0]
 
     _is_special = (
         os.path.isabs(raw_url) or

@@ -4,8 +4,8 @@ import base64, collections, os, re, shlex, sys
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote, urlparse
 from lib.config import COLOR_FIGURES, ENABLE_IMAGE_COMPRESSION, GRAYSCALE_FIGURES, IMAGE_JOBS, INVERT_FIGURES
-from lib import figures, imaging, yt
-from lib.web import checks, http, ladder, links, safari
+from lib import figures, files, imaging, state, yt
+from lib.web import http, ladder, links, safari
 
 
 def _find_image(images_dict, src):
@@ -99,11 +99,11 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
                 ok = (local and _write(local)) or \
                     (http.curl(src, '-o', tmp_path, max_time=30).returncode == 0 and os.path.exists(tmp_path)
                      and imaging._is_valid_image(tmp_path)) or \
-                    ladder.ladder(src, lambda got: _write(got['body']), ladder.IMAGE_ARCHIVE_STEPS, 30, headers=headers, quiet=True)
+                    ladder.ladder(src, lambda got: _write(got.body), ladder.IMAGE_ARCHIVE_STEPS, 30, headers=headers, quiet=True)
                 if ok:
                     final = imaging.finalize_image(tmp_path)
                 else:
-                    failed[src] = next(iter(checks._REFUSED.get(src) or []), ': not found or not an image').split(': ', 1)[1]
+                    failed[src] = next(iter(state.refused.get(src) or []), ': not found or not an image').split(': ', 1)[1]
             except Exception:
                 final = None
                 failed[src] = 'error'
@@ -129,7 +129,7 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
     with ThreadPoolExecutor(max(1, IMAGE_JOBS)) as ex:
         finals = list(ex.map(fetch, range(len(srcs)), srcs))
     # The page in a hidden Safari window (now, or already for the page itself): its images from Safari's cache
-    if failed and source_url and (source_url in safari._SAFARI_LOADED or safari.safari_load(source_url)):
+    if failed and source_url and (source_url in state.safari_loaded or safari.safari_load(source_url)):
         cached = safari.cache_wait(list(failed))
         print(f'From Safari\'s cache: {len(cached)} of {len(failed)} images', file=sys.stderr, flush=True)
         copies.update(cached)
@@ -142,7 +142,7 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
         print(f'WARNING: {len(failed)} of {len(srcs)} images could not be got ({reasons}); they stay as links '
               f'to the website.' + ('' if sys.platform != 'darwin' else
               ' They weren\'t in Safari\'s cache either, also not after loading the page in a hidden Safari '
-              'window.' if source_url in safari._SAFARI_LOADED else
+              'window.' if source_url in state.safari_loaded else
               f' They aren\'t in Safari\'s cache either: open {source_url or "the page"} in Safari and scroll '
               f'through it so all its images load, then run: defuddle.py --retry-images {shlex.quote(note)}'), file=sys.stderr)
 
@@ -168,7 +168,7 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
         for path in invert:
             content = content.replace(f'(img/{os.path.basename(path)})', f'(img/{os.path.basename(path)}#invert)')
     # Don't leave an empty img/ behind when every download failed
-    if os.path.isdir(img_dir) and not os.listdir(img_dir):
+    if os.path.isdir(img_dir) and not files.listdir(img_dir):
         os.rmdir(img_dir)
     return content
 
@@ -185,11 +185,10 @@ def retry_images(path):
     folder, base = os.path.split(path)
     base = os.path.splitext(base)[0]
     numbers = [int(n) for n in re.findall(rf'^{re.escape(base)}-(\d+)\.', '\n'.join(
-        os.listdir(os.path.join(folder, 'img')) if os.path.isdir(os.path.join(folder, 'img')) else []), re.M)]
+        files.listdir(os.path.join(folder, 'img')) if os.path.isdir(os.path.join(folder, 'img')) else []), re.M)]
     online = lambda text: len(set(re.findall(r'!\[[^\]]*\]\((https?://[^)\s]+)', text)))
     before = online(note)
     note = download_images(note, folder, base, source_url=url, number_from=max(numbers, default=0) + 1)
     if online(note) < before:
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(note)
+        files.write_text(path, note)
     print(f'Saved {before - online(note)} of {before} images that were still online, in {os.path.join(folder, "img")}')

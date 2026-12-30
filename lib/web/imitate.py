@@ -173,7 +173,7 @@ def browser_fetch(url, extra=None, browser=None, max_time=25):
                             script, url, name, family, installed, system, _language(), json.dumps(extra or {}),
                             out, str(max_time)],
                            capture_output=True, text=True, timeout=max_time + (95 if upgrade else 35))
-        got = json.loads(r.stdout)
+        answer = json.loads(r.stdout)
         with open(out, 'rb') as f:
             body = f.read()
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -184,8 +184,8 @@ def browser_fetch(url, extra=None, browser=None, max_time=25):
         os.makedirs(os.path.dirname(checked), exist_ok=True)
         open(checked, 'w').close()
     major = installed.split('.')[0]
-    if major and not re.match(family + major + ('' if family == 'safari' else r'(?!\d)'), got['profile']) \
+    if major and not re.match(family + major + ('' if family == 'safari' else r'(?!\d)'), answer['profile']) \
             and not _browser_warned:
         _browser_warned.append(1)
-        print(f'Note: curl_cffi has no {family} {major} profile yet; using {got["profile"]}.', file=sys.stderr)
-    return None if 'error' in got else http._got(got['status'], got['url'], got['headers'], body)
+        print(f'Note: curl_cffi has no {family} {major} profile yet; using {answer["profile"]}.', file=sys.stderr)
+    return None if 'error' in answer else http.Got(answer['status'], answer['url'], answer['headers'], body)

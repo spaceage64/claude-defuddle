@@ -2,7 +2,9 @@
 
 import json, re
 from lib.config import MIN_WORDS
-from lib.web import http
+from lib import state
+from lib.web import ladder
+
 
 
 def declared_words(d, page=''):
@@ -31,32 +33,34 @@ _BLOCK_PAGES = [
      'a human check (captcha)', True),
 ]
 
-_REFUSED = {}   # url → why each step failed ('chrome: Cloudflare's browser check'), for the report
+
+
+def block_page(body):
+    """Why body is one of _BLOCK_PAGES (a browser check, a refusal), or None."""
+    return next((why for sign, why, _ in _BLOCK_PAGES if sign.search(body[:30000])), None)
 
 
 def blocked(got):
     """Why this answer isn't the link (an HTTP error, a browser check or a block page), or None."""
-    if got['headers'].get('cf-mitigated') == 'challenge':
+    if got.headers.get('cf-mitigated') == 'challenge':
         return "Cloudflare's browser check"
-    if not http.is_pdf(got):
-        for sign, why, _ in _BLOCK_PAGES:
-            if sign.search(got['body'][:30000]):
-                return why
-    if got['status'] >= 400:
-        return f'HTTP {got["status"]}'
-    return None if got['body'].strip() else 'an empty answer'
+    if not got.is_pdf() and (why := block_page(got.body)):
+        return why
+    if got.status >= 400:
+        return f'HTTP {got.status}'
+    return None if got.body.strip() else 'an empty answer'
 
 
 def page_gone(url):
     """Every live step that answered said 404 or 410: the page doesn't exist (an archive may still
     have had it; those were tried before this is asked)."""
-    live = [r for r in _REFUSED.get(url) or [] if r.split(':')[0] in ('browser', 'chrome', 'contact', 'google')]
+    live = [r for r in state.refused.get(url) or [] if r.split(':')[0] in ladder.LIVE_STEPS]
     return bool(live) and all(r.endswith(('HTTP 404', 'HTTP 410')) for r in live)
 
 
 def refused_message(url):
     """What blocked url at each step, as lines for the report, or ''."""
-    seen = list(dict.fromkeys(_REFUSED.get(url) or []))
+    seen = list(dict.fromkeys(state.refused.get(url) or []))
     return ('Refused: ' + '; '.join(seen) + '.\n') if seen else ''
 
 _ERROR_TITLE = re.compile(

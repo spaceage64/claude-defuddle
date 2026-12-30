@@ -7,8 +7,15 @@ from lib.web import checks, http, links, parse
 
 
 def _with_archive(d, archive_url):
-    """Remember which archived copy the content came from (second 'url' value)."""
-    return dict(d, archive_url=archive_url) if d else {}
+    """Remember which archived copy the content came from (second 'url' value); d itself for a
+    live copy (no archive_url)."""
+    return dict(d, archive_url=archive_url) if d and archive_url else d
+
+
+def raw_snapshot(url):
+    """A Wayback or Arquivo.pt snapshot address in its id_ form: the file as it was captured (a page
+    without the archive's toolbar, or the PDF itself)."""
+    return re.sub(r'(/\d{14})[a-z_]*/', r'\1id_/', url, count=1)
 
 
 def wayback_snapshot(url):
@@ -37,8 +44,7 @@ def clean_archive_content(d, original_url):
     d = dict(d)
     d['content'] = content.strip()
     # Restore site from original URL domain
-    netloc = urlparse(original_url).netloc
-    d['site'] = re.sub(r'^www\.', '', netloc)
+    d['site'] = links.site_name(original_url)
     # Clear author/published — archive.is values are unreliable
     if 'archive' in (d.get('author') or '').lower():
         d['author'] = ''
@@ -162,7 +168,7 @@ def wayback_get(url, max_time=60):
                 body = gzip.decompress(body)
             except (OSError, EOFError):
                 continue
-        if why := next((why for sign, why, _ in checks._BLOCK_PAGES if sign.search(body[:30000])), None):
+        if why := checks.block_page(body):
             print(f'{why[0].upper()}{why[1:]}: {url}', file=sys.stderr)
             return None
         if body.strip() and not re.search(rb'<title>[^<]*Temporarily Offline', body[:5000], re.I):
@@ -220,18 +226,18 @@ def wayback_js_page(original, ts, page_html):
     slug = urlparse(original).path.strip('/').split('/')[-1]
     if not slug:
         return {}
-    site = links._site_domain(urlparse(original).netloc)
+    site = links.domain(urlparse(original).netloc)
     html_str = page_html.decode('utf-8', errors='replace')
     scripts = [urljoin(original, s) for s in re.findall(r'<script[^>]+src=["\']([^"\']+)', html_str, re.I)]
     scripts = [re.sub(r'^https?://web\.archive\.org/web/\d+[a-z_]*/', '', s) for s in scripts]
-    scripts = [s for s in dict.fromkeys(scripts) if links._site_domain(urlparse(s).netloc) == site][:6]
+    scripts = [s for s in dict.fromkeys(scripts) if links.domain(urlparse(s).netloc) == site][:6]
     hosts = {urlparse(original).netloc}
     for script in scripts:
         hit = wayback_closest(script, ts)
         body = hit and wayback_get(f'https://web.archive.org/web/{hit[0]}id_/{hit[1]}')
         if body:
             hosts |= {h for h in re.findall(r'https?://([a-z0-9.-]+\.[a-z]{2,})', body.decode('utf-8', 'replace'), re.I)
-                      if links._site_domain(h) == site}
+                      if links.domain(h) == site}
     print(f'JavaScript page: looking for archived content from {", ".join(sorted(hosts))}', file=sys.stderr)
     found = []
     for host in sorted(hosts):
@@ -249,10 +255,9 @@ def wayback_js_page(original, ts, page_html):
             when = f'{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}'
             note = (f'> [!note] Archived content API\n> The archived page is a JavaScript shell; this text is '
                     f'from [{api_url}](https://web.archive.org/web/{stamp}/{api_url}), captured {when}.')
-            return {'content': f'{note}\n\n{text}', 'wordCount': len(text.split()), 'title': title,
-                    'site': re.sub(r'^www\.', '', urlparse(original).netloc), 'author': '',
-                    'published': dates.get('published') or dates.get('created', ''),
-                    'updated': dates.get('updated') or dates.get('modified', '')}
+            return parse.page_dict(f'{note}\n\n{text}', original, title, wordCount=len(text.split()),
+                                   published=dates.get('published') or dates.get('created', ''),
+                                   updated=dates.get('updated') or dates.get('modified', ''))
     return {}
 
 
@@ -261,10 +266,10 @@ def fetch_archived(url, kind, stamp, original):
     Wayback: the capture closest to the link's date (a short date like 20201031 is fine), read
     raw; a JavaScript shell falls back to wayback_js_page. Returns (d, method)."""
     if kind in ('archive-is', 'arquivo'):
-        got = http.curl_get(re.sub(r'(/\d{14})[a-z_]*/', r'\1id_/', url, count=1) if kind == 'arquivo' else url)
+        got = http.curl_get(raw_snapshot(url) if kind == 'arquivo' else url)
         if not got or checks.blocked(got):
             return {}, kind
-        return _with_archive(parse.parse_page(http.got_text(got), url, original or url), url), kind
+        return _with_archive(parse.parse_page(got.text(), url, original or url), url), kind
     hit = wayback_closest(original, stamp)
     if not hit:
         print(f'No Wayback capture of {original} found.', file=sys.stderr)

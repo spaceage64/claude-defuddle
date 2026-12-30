@@ -1,6 +1,7 @@
-"""Fetching: curl and the Got answers every step returns."""
+"""Fetching: curl, and the Got answer every step returns."""
 
 import os, re, subprocess, tempfile
+from dataclasses import dataclass
 from lib.config import CRAWLER_AGENT
 
 
@@ -16,9 +17,31 @@ def curl(url, *options, max_time=15, text=False, follow=True, capture=True):
                           capture_output=capture, text=text, timeout=max_time + 5)
 
 
-def _got(status, url, headers, body, archive_url=None):
-    return {'status': status, 'url': url, 'headers': headers or {}, 'body': body or b'', 'via': '',
-            'archive_url': archive_url}
+@dataclass
+class Got:
+    """One answer to a request, from any step: live, Safari's cache or an archive."""
+    status: int
+    url: str                   # after redirects
+    headers: dict              # lower-case names
+    body: bytes
+    archive_url: str = None    # the snapshot, for an archived copy
+    via: str = ''              # the ladder step that got it
+    get: object = None         # that step's fetch (md_source asks it for the page's .md)
+
+    def __post_init__(self):
+        self.headers, self.body = self.headers or {}, self.body or b''
+
+    def is_pdf(self):
+        return b'%PDF-' in self.body[:1024]
+
+    def text(self):
+        """The body as text, in the charset the headers or the page name (UTF-8 otherwise)."""
+        m = re.search(r'charset=["\']?([\w-]+)', self.headers.get('content-type', '')) or \
+            re.search(r'charset=["\']?([\w-]+)', self.body[:2000].decode('ascii', errors='replace'))
+        try:
+            return self.body.decode(m.group(1) if m else 'utf-8', errors='replace')
+        except LookupError:
+            return self.body.decode('utf-8', errors='replace')
 
 
 def curl_get(url, headers=None, max_time=25):
@@ -37,19 +60,5 @@ def curl_get(url, headers=None, max_time=25):
             return None
     status, _, final = out.partition(' ')
     fields = (line.partition(':') for line in block.splitlines()[1:])
-    return _got(int(status) if status.isdigit() else 0, final or url,
+    return Got(int(status) if status.isdigit() else 0, final or url,
                 {k.strip().lower(): v.strip() for k, _, v in fields if v}, data)
-
-
-def is_pdf(got):
-    return b'%PDF-' in got['body'][:1024]
-
-
-def got_text(got):
-    """A Got's body as text, in the charset its headers or the page name (UTF-8 otherwise)."""
-    m = re.search(r'charset=["\']?([\w-]+)', got['headers'].get('content-type', '')) or \
-        re.search(r'charset=["\']?([\w-]+)', got['body'][:2000].decode('ascii', errors='replace'))
-    try:
-        return got['body'].decode(m.group(1) if m else 'utf-8', errors='replace')
-    except LookupError:
-        return got['body'].decode('utf-8', errors='replace')

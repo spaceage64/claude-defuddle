@@ -4,14 +4,13 @@ import os, re, sys, tempfile
 from urllib.parse import urlparse
 from lib.config import MIN_WORDS
 from lib import (
-    books, llm, mdtext, notes, paper_download, paper_meta, paper_note, pdf_convert, pdf_files,
-    vault)
+    books, llm, mdtext, notes, paper_download, paper_meta, paper_note, pdf_convert, pdf_files, state, vault)
 from lib.web import checks, handoff, ladder, parse
 
 
 def build_pdf(url, project, created, skip_doi=False):
     """Download (or copy) a plain PDF and build an Obsidian note."""
-    skip_doi = skip_doi or bool(pdf_convert.PAGE_RANGE) or pdf_convert.AS_TYPE == 'doc'   # an excerpt, or --as doc: no paper lookup
+    skip_doi = skip_doi or bool(state.page_range) or state.as_type == 'doc'   # an excerpt, or --as doc: no paper lookup
     local_path = url if os.path.isabs(url) else None
     with tempfile.TemporaryDirectory() as tmp_dir:
         pdf_name = os.path.basename(url if local_path else urlparse(url).path) or 'document.pdf'
@@ -21,10 +20,10 @@ def build_pdf(url, project, created, skip_doi=False):
         if local_path:
             import shutil as _shutil
             _shutil.copy2(local_path, pdf_path)
-            paper_download._set_pdf_name(local_path)
+            paper_download.set_pdf_name(local_path)
         else:
             print('Downloading PDF...', file=sys.stderr)
-            paper_download._set_pdf_name(ladder.fetch_pdf(url, pdf_path, 115, archives=True, load=True)[1])
+            paper_download.set_pdf_name(ladder.fetch_pdf(url, pdf_path, 115, archives=True, load=True)[1])
         if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) < 1024:
             print(f'Failed to download PDF or file too small.\n{checks.refused_message(url)}', end='', file=sys.stderr)
             handoff.open_for_user(url)
@@ -73,7 +72,7 @@ def build_pdf(url, project, created, skip_doi=False):
     # Title from the first heading when it opens the document (at most a running header before it; with
     # --pages it is whatever heading comes first, so not the title), else the PDF's title or file name
     title_match = re.search(r'^#{1,2}\s+(.+)$', content, re.MULTILINE)
-    if title_match and (pdf_convert.PAGE_RANGE or len(content[:title_match.start()].split()) > 30):
+    if title_match and (state.page_range or len(content[:title_match.start()].split()) > 30):
         title_match = None
     if title_match:
         title = title_match.group(1).strip()
@@ -100,7 +99,7 @@ def build_pdf(url, project, created, skip_doi=False):
     words = len(content.split())
     ai_desc, ai_summary, ai_tags, _ = llm.ai_enrich(title, '', content)
 
-    link = pdf_convert.PDF_SOURCE if local_path else url   # where the PDF came from (--source), when known
+    link = state.pdf_source if local_path else url   # where the PDF came from (--source), when known
     if not link:
         site = ''
     else:
@@ -116,7 +115,7 @@ def build_pdf(url, project, created, skip_doi=False):
         notes.frontmatter_field('title', title),
         f'description: {notes.yaml_str(ai_desc or "[Description to be added]")}',
         *([notes.frontmatter_url(link)] if link else []),
-        notes.frontmatter_field('filename', paper_download.PDF_ORIGINAL_NAME),   # the PDF's own file name
+        notes.frontmatter_field('filename', state.pdf_name),   # the PDF's own file name
         notes.frontmatter_field('isbn', paper_meta.paper_isbn({}, content)),          # printed in the document
         notes.frontmatter_field('issn', paper_meta.paper_issn('', {}, content)),
         *(['author:'] + [f'  - {notes.yaml_str(a)}' for a in pdf_authors] if pdf_authors else []),
@@ -155,7 +154,7 @@ def save_pdf(url, args):
         if os.path.isabs(url):
             with open(url, 'rb') as f:
                 meta['pdf_bytes'] = f.read()
-            paper_download._set_pdf_name(url)
+            paper_download.set_pdf_name(url)
     else:
         note, images_dict, meta = build_pdf(url, args.project, args.created)
 

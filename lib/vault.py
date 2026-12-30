@@ -4,7 +4,7 @@ import os, re, shutil, subprocess, sys, unicodedata
 from lib.config import (
     AI_API_KEY, AI_FALLBACK_MODEL, AI_LLM, DOWNLOADS_DIR, FILENAME_WORDS, SAVE_SUBFOLDER,
     VAULT_PATH)
-from lib import llm
+from lib import files, llm
 
 
 def downloads_dir():
@@ -41,7 +41,7 @@ def project_category(project):
     named project in it, or '' (none, or more than one)."""
     vault = get_vault_path()
     try:
-        found = [c for c in os.listdir(vault)
+        found = [c for c in files.listdir(vault)
                  if not c.startswith('.') and os.path.isdir(os.path.join(vault, c, project))]
     except OSError:
         return ''

@@ -16,7 +16,8 @@ def clean_url(url):
     return urlunparse((p.scheme, p.netloc, p.path, p.params, query, ''))
 
 
-_ARCHIVE_HOST = re.compile(r'https?://(?:web\.archive\.org|arquivo\.pt|archive\.(?:is|ph|today|li|vn|md|fo))/')
+ARCHIVE_TODAY = r'archive\.(?:is|ph|today|li|vn|md|fo)'   # archive.today's domains
+_ARCHIVE_HOST = re.compile(r'https?://(?:web\.archive\.org|arquivo\.pt|' + ARCHIVE_TODAY + ')/')
 # Snapshot URL prefix before the original URL (Wayback Machine, Arquivo.pt)
 _ARCHIVE_PREFIX = re.compile(r'https?://(?:web\.archive\.org/web|arquivo\.pt/(?:wayback|noFrame/replay))/\d+(?:[a-z]{2}_)?/')
 
@@ -25,8 +26,8 @@ _ARCHIVE_PREFIX = re.compile(r'https?://(?:web\.archive\.org/web|arquivo\.pt/(?:
 
 _ARCHIVED = [
     ('wayback',    re.compile(r'https?://web\.archive\.org/web/(\d{1,14})(?:[a-z]{2}_)?/(.+)')),
-    ('archive-is', re.compile(r'https?://archive\.(?:is|ph|today|li|vn|md|fo)/(\d{8,14}|\d{4}\.\d\d\.\d\d-\d{6}|newest|oldest)/(.+)')),
-    ('archive-is', re.compile(r'https?://archive\.(?:is|ph|today|li|vn|md|fo)/([A-Za-z0-9]{4,6})()$')),
+    ('archive-is', re.compile(r'https?://' + ARCHIVE_TODAY + r'/(\d{8,14}|\d{4}\.\d\d\.\d\d-\d{6}|newest|oldest)/(.+)')),
+    ('archive-is', re.compile(r'https?://' + ARCHIVE_TODAY + r'/([A-Za-z0-9]{4,6})()$')),
     ('arquivo',    re.compile(r'https?://arquivo\.pt/(?:wayback|noFrame/replay)/(\d{1,14})(?:[a-z]{2}_)?/(.+)')),
 ]
 
@@ -41,5 +42,20 @@ def archived_link(url):
     return None
 
 
-def _site_domain(netloc):
-    return '.'.join(netloc.lower().split(':')[0].split('.')[-2:])
+def host(url):
+    """url's host as sites are compared by: lower case, without port and www."""
+    return urlparse(url).netloc.lower().split(':')[0].removeprefix('www.')
+
+
+def site_name(url):
+    """url's site as a note names it (the 'site' field): its host without www."""
+    return re.sub(r'^www\.', '', urlparse(url).netloc)
+
+
+_SECOND_LEVEL = ('co', 'com', 'org', 'net', 'ac', 'gov', 'edu')   # bbc.co.uk, abc.net.au
+
+
+def domain(host):
+    """The domain a host belongs to: wikipedia.org for en.wikipedia.org, bbc.co.uk for www.bbc.co.uk."""
+    parts = host.lower().split(':')[0].split('.')
+    return '.'.join(parts[-3 if len(parts) > 2 and parts[-2] in _SECOND_LEVEL else -2:])

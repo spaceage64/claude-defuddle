@@ -4,24 +4,24 @@ import base64, glob, json, os, re, shutil, subprocess, sys, tempfile, time
 from lib.config import (
     AI_API_KEY, AI_LLM, DATALAB_API_KEY, DUPLICATE_IMAGE_DIFF, MARKER_NICE,
     MARKER_PRECISE, MARKER_THREADS, MARKER_TIMEOUT, PDF_PROCESSOR)
-from lib import imaging, jobs, llm, pdf_clean, pdf_files
+from lib import files, imaging, jobs, llm, pdf_clean, pdf_files, state
 from lib.web import http, page_images
 
 
 def pdf_to_markdown(pdf_path):
     """Convert a PDF to markdown + images dict via PDF_PROCESSOR setting.
     A copy fixed by _prepare_pdf() is converted when the PDF needs it; checks use the original.
-    With --pages (PAGE_RANGE) only those pages are converted and checked.
+    With --pages (state.page_range) only those pages are converted and checked.
 
     Returns (markdown_str, images_dict, method_name).
     """
     with tempfile.TemporaryDirectory() as tmp:
-        prepared = pdf_files._prepare_pdf(pdf_path, os.path.join(tmp, 'prepared.pdf'), PAGE_RANGE)
-        if PAGE_RANGE:
+        prepared = pdf_files._prepare_pdf(pdf_path, os.path.join(tmp, 'prepared.pdf'), state.page_range)
+        if state.page_range:
             if prepared == pdf_path:
-                print(f'Could not select pages {PAGE_RANGE} (uv missing?) — converting the whole PDF', file=sys.stderr)
+                print(f'Could not select pages {state.page_range} (uv missing?) — converting the whole PDF', file=sys.stderr)
             else:
-                print(f'Converting pages {PAGE_RANGE} only', file=sys.stderr)
+                print(f'Converting pages {state.page_range} only', file=sys.stderr)
                 return _pdf_to_markdown(prepared, prepared)      # checks against those pages, too
         return _pdf_to_markdown(pdf_path, prepared)
 
@@ -88,7 +88,7 @@ def _pdf_to_markdown(pdf_path, convert_path):
             else:
                 print('Running local marker...', file=sys.stderr)
             r = _run_marker(cmd)
-            md_files = glob.glob(os.path.join(out_dir, '**', '*.md'), recursive=True)
+            md_files = sorted(glob.glob(os.path.join(out_dir, '**', '*.md'), recursive=True))
             if not md_files:
                 error = '\n'.join([l for l in r.stderr.splitlines() if l.strip()][-5:])
                 if AI_API_KEY:
@@ -99,7 +99,7 @@ def _pdf_to_markdown(pdf_path, convert_path):
                 markdown = f.read()
             _IMG_EXT = {'.png', '.jpg', '.jpeg', '.gif', '.webp'}
             images_dict = {}
-            for img_file in glob.glob(os.path.join(out_dir, '**', '*'), recursive=True):
+            for img_file in sorted(glob.glob(os.path.join(out_dir, '**', '*'), recursive=True)):
                 if os.path.splitext(img_file)[1].lower() in _IMG_EXT:
                     try:
                         with open(img_file, 'rb') as f:
@@ -172,7 +172,7 @@ def _pdf_to_markdown(pdf_path, convert_path):
               file=sys.stderr)
     if repaired:
         print(f'Rebuilt {repaired} code listing{"s" if repaired > 1 else ""} split at a docstring, from the PDF', file=sys.stderr)
-    offset = int(PAGE_RANGE.split('-')[0]) - 1 if PAGE_RANGE else 0      # pages of the whole PDF
+    offset = int(state.page_range.split('-')[0]) - 1 if state.page_range else 0      # pages of the whole PDF
     for first, last in pdf_clean.missing_pages(pdf_path, markdown):
         print(f'WARNING: PDF pages {first + offset}–{last + offset} seem to be missing from the note (the '
               f'conversion may have stopped or skipped them); convert just those with --pages '
@@ -269,7 +269,7 @@ def _marker_cmd(args):
             python = f.readline()[2:].split()[0]
         fix_dir = os.path.expanduser('~/.cache/defuddle/marker')
         os.makedirs(fix_dir, exist_ok=True)
-        with open(os.path.join(fix_dir, 'defuddle_marker_fix.py'), 'w', encoding='utf-8') as f:
+        with open(os.path.join(fix_dir, 'defuddle_marker_fix.py'), 'w', encoding='utf-8', newline='\n') as f:
             f.write(_MARKER_JSON_FIX)
     except (OSError, TypeError, IndexError):
         return [exe, *args]
@@ -287,18 +287,15 @@ def _run_marker(cmd):
     # parallel links wait here while their other steps (downloads, metadata, images) go on
     lock = None
     try:
-        import fcntl
         lock = open(os.path.join(os.path.expanduser('~/.cache/defuddle'), 'marker.lock'), 'w')
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not files.try_lock(lock):
             print('marker: waiting for another conversion to finish...', file=sys.stderr, flush=True)
             had_slot = bool(jobs._SLOT)
             jobs._release_slot()   # waiting isn't converting: other runs (a web page) can use the slot meanwhile
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            files.lock(lock)
             if had_slot:
                 jobs._processing_slot()
-    except (ImportError, OSError):   # Windows, or no cache folder: run without waiting
+    except OSError:   # no cache folder: run without waiting
         pass
     jobs._wait_for_memory('marker run')
     env = {**os.environ, **({k: str(MARKER_THREADS) for k in ('OMP_NUM_THREADS', 'MKL_NUM_THREADS')}
@@ -374,9 +371,6 @@ def _run_marker(cmd):
 
 # A converted PDF normally has 85–125% of the words in the PDF's own text layer; much less
 # means part of it was lost (e.g. a conversion that stopped partway through)
-PAGE_RANGE = None   # --pages, e.g. '305-393': convert only these pages of a PDF
-AS_TYPE = None      # --as doc/paper/book: the type a PDF is saved as, instead of detecting it
-PDF_SOURCE = None   # --source: the link a local PDF was saved from
 
 INCOMPLETE_RATIO = 0.7
 EMPTY_RATIO      = 0.05   # less than this is a failed conversion: no note is saved

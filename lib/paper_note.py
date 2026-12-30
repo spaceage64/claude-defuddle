@@ -4,8 +4,8 @@ import base64, html, os, re, shutil, sys, tempfile
 from urllib.parse import urljoin, urlparse
 from lib.config import ENABLE_PAPER, MIN_WORDS, SHADOW_BASE_URL
 from lib import (
-    books, jobs, latex_md, llm, mdtext, notes, paper_download, paper_md, paper_meta, pdf_clean,
-    pdf_convert, pdf_files, pdf_note, rfcs, vault)
+    files, books, jobs, latex_md, llm, mdtext, notes, paper_download, paper_md, paper_meta, pdf_clean, pdf_convert,
+    pdf_files, pdf_note, rfcs, state, vault)
 from lib.web import checks, http, ladder, parse
 
 
@@ -124,7 +124,7 @@ def build_paper(url, project, created, pdf_file=None, converted=None):
                         # figures are rendered to PNG/JPG by download_images → finalize_image.
                         _IMG_EXT = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.pdf', '.eps', '.ps'}
                         src_dir = os.path.dirname(tex_path)
-                        for _root, _dirs, _files in os.walk(src_dir):
+                        for _root, _files in files.walk(src_dir):
                             for _fname in _files:
                                 if os.path.splitext(_fname)[1].lower() in _IMG_EXT:
                                     _full = os.path.join(_root, _fname)
@@ -136,7 +136,7 @@ def build_paper(url, project, created, pdf_file=None, converted=None):
                                         pass
                         # Build citation key → number map from .bbl if present
                         bbl_key_map = {}
-                        for _fname in os.listdir(src_dir):
+                        for _fname in files.listdir(src_dir):
                             if _fname.endswith('.bbl'):
                                 try:
                                     with open(os.path.join(src_dir, _fname), encoding='utf-8', errors='replace') as _f:
@@ -157,7 +157,7 @@ def build_paper(url, project, created, pdf_file=None, converted=None):
                 if 'pdf' in ctype.lower() and \
                         os.path.exists(arxiv_pdf_path) and os.path.getsize(arxiv_pdf_path) > 1000:
                     pdf_path = arxiv_pdf_path
-                    paper_download._set_pdf_name(server_name or f'{arxiv_id}.pdf')
+                    paper_download.set_pdf_name(server_name or f'{arxiv_id}.pdf')
             if not pdf_path and doi:
                 print('Trying direct PDF download...', file=sys.stderr)
                 pdf_path = paper_download.fetch_doi_pdf(doi, tmp_dir)
@@ -291,7 +291,7 @@ def build_paper(url, project, created, pdf_file=None, converted=None):
         notes.frontmatter_field('title', title),
         f'description: {notes.yaml_str(ai_desc or "[Description to be added]")}',
         notes.frontmatter_url(url, meta.get('fulltext_url')),   # the web page the text came from, if not a PDF
-        None if meta.get('web_text') else notes.frontmatter_field('filename', paper_download.PDF_ORIGINAL_NAME),   # the PDF's own file name
+        None if meta.get('web_text') else notes.frontmatter_field('filename', state.pdf_name),   # the PDF's own file name
         f'doi: {doi_str}' if doi_str else None,
         notes.frontmatter_field('issn', paper_meta.paper_issn(doi_str, meta, content) if doi_str else ''),
         notes.frontmatter_field('isbn', paper_meta.paper_isbn(meta, content)),

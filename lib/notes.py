@@ -3,7 +3,7 @@
 import os, re, sys
 from urllib.parse import urlparse
 from lib.config import ENABLE_IMAGES
-from lib import mdtext, pdf_clean, vault
+from lib import files, mdtext, pdf_clean, vault
 from lib.web import page_images
 
 
@@ -249,7 +249,6 @@ def save_note(note, args, subdir, filename, images_dict=None, source_url=None, f
     if finish:
         note = finish(note, save_dir, filename)
     note = pdf_clean.label_lists(pdf_clean.drop_empty_quotes(pdf_clean.fix_reference_list(_dedup_note_tags(mdtext.markdown_for_html(note)))))
-    with open(os.path.join(save_dir, f'{filename}.md'), 'w', encoding='utf-8') as f:
-        f.write(note)
+    files.write_text(os.path.join(save_dir, f'{filename}.md'), note)
     print(f'Saved to {vault.format_saved_path(args.category, args.project, subdir, filename)}')
     return save_dir, filename

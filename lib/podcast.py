@@ -32,7 +32,7 @@ def apple_show_id(url):
 def find_podcast_ttml(episode_id):
     """Find the local TTML transcript file for an episode by its ID."""
     pattern = os.path.join(PODCASTS_LIBRARY, '**', f'*{episode_id}*.ttml')
-    files = glob.glob(pattern, recursive=True)
+    files = sorted(glob.glob(pattern, recursive=True))
     return files[0] if files else None
 
 
