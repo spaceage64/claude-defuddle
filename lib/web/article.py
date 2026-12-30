@@ -147,12 +147,16 @@ def save_web(url, args, d, used_method, copies=None):
         return
 
     title = d.get('title', '') or notes.title_from_content(d.get('content', ''))
-    slug = None if args.filename else jobs.in_background(vault.generate_filename, title)
-    if youtube:
-        note = yt.build_youtube(d, url, args.project, args.created)
+    if not youtube and (program := compiled.program()) and (answer := compiled.call(
+            program, 'note', page=d, url=url, method=used_method, created=args.created, filename=args.filename)):
+        note, filename = answer['note'], answer['filename']   # defuddle-web: the note and its name
     else:
-        note = build_article(d, url, args.project, args.created, method=used_method)
-    filename = slug.result() if slug else args.filename
+        slug = None if args.filename else jobs.in_background(vault.generate_filename, title)
+        if youtube:
+            note = yt.build_youtube(d, url, args.project, args.created)
+        else:
+            note = build_article(d, url, args.project, args.created, method=used_method)
+        filename = slug.result() if slug else args.filename
 
     def finish(note, save_dir, filename):
         if not (args.download and youtube):

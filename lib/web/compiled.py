@@ -1,5 +1,5 @@
 """defuddle-web: a compiled program that fetches links the way lib/web does (fetch_article,
-fetch_pdf, fetch_page, a page's images), used instead of the Python code when it is installed
+fetch_pdf, fetch_page, a page's images) and writes a web page's note text (build_article), used instead of the Python code when it is installed
 (next to defuddle.py, or named by DEFUDDLE_WEB). It gets the settings and this run's state as
 JSON on stdin, prints its messages to stderr as the Python code does, and answers with what it
 found and the state it changed as JSON on stdout."""
@@ -9,8 +9,8 @@ from lib import config, jobs, paper_meta, state
 from lib.web import handoff, http, imitate
 
 # The settings the program uses
-_SETTINGS = ('BPC_SOURCE_URL', 'BPC_UPDATE_DAYS', 'BROWSER', 'BROWSER_WAIT', 'COMMON_CRAWL_INDEXES', 'CONTACT_EMAIL',
-             'CONTACT_NAME', 'CRAWLER_AGENT', 'ENABLE_PAPER', 'ENABLE_PDF', 'INTERNET_ARCHIVE_API_KEY', 'MIN_WORDS',
+_SETTINGS = ('AI_API_KEY', 'AI_BASE_URL', 'AI_FALLBACK_MODEL', 'AI_LLM', 'AI_MODEL', 'AI_OLDER_MODELS', 'BPC_SOURCE_URL', 'BPC_UPDATE_DAYS', 'BROWSER', 'BROWSER_WAIT', 'COMMON_CRAWL_INDEXES', 'CONTACT_EMAIL',
+             'CONTACT_NAME', 'CRAWLER_AGENT', 'ENABLE_PAPER', 'ENABLE_PDF', 'FILENAME_WORDS', 'INTERNET_ARCHIVE_API_KEY', 'MIN_WORDS',
              'SAFARI_LOAD', 'WAYBACK_SAVE_WAIT')
 
 
