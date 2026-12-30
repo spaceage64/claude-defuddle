@@ -3,7 +3,7 @@
 import gzip, json, os, re, subprocess, sys, time
 from urllib.parse import quote, urlencode, urljoin, urlparse
 from lib.config import COMMON_CRAWL_INDEXES, INTERNET_ARCHIVE_API_KEY, MIN_WORDS, WAYBACK_SAVE_WAIT
-from lib.web import checks, http, links, parse
+from lib.web import checks, compiled, http, links, parse
 
 
 def _with_archive(d, archive_url):
@@ -264,6 +264,9 @@ def fetch_archived(url, kind, stamp, original):
     """An archive copy given as the link: read from that archive only, never archived again.
     Wayback: the capture closest to the link's date (a short date like 20201031 is fine), read
     raw; a JavaScript shell falls back to wayback_js_page. Returns (d, method)."""
+    if (program := compiled.program()) and (answer := compiled.call(
+            program, 'archived', url=url, kind=kind, stamp=stamp, original=original)):
+        return answer['page'], kind
     if kind in ('archive-is', 'arquivo'):
         got = http.curl_get(raw_snapshot(url) if kind == 'arquivo' else url)
         if not got or checks.blocked(got):

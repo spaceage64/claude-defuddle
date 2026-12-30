@@ -5,7 +5,7 @@ from dataclasses import replace
 from urllib.parse import quote, unquote, urlparse
 from lib.config import BROWSER_UA, CONTACT_EMAIL, CONTACT_NAME, INTERNET_ARCHIVE_API_KEY
 from lib import state
-from lib.web import archives, article, bpc, checks, http, imitate, safari, steps
+from lib.web import archives, article, bpc, checks, compiled, http, imitate, safari, steps
 
 
 # ─── Getting a link: one ladder for pages and PDFs ────────────────────────────
@@ -148,8 +148,11 @@ def fetch_pdf(url, path, max_time=60, archives=False, load=False):
     """Download the PDF at url to path through the ladder (archives: also from the archives; load:
     also from a hidden Safari window, see ladder). Returns (content type, file name the server gives it): the Content-Disposition name, else
     the last part of the final URL when it ends in .pdf; ('', '') when no step gave a PDF."""
-    got = state.fetched_pdf.pop(url, None) or ladder(url, lambda g: g if g.is_pdf() else None, archives, max_time,
-                                                 load=load)
+    got = state.fetched_pdf.pop(url, None)
+    if not got and (program := compiled.program()) and (answer := compiled.call(
+            program, 'pdf', waits=load, url=url, path=path, max_time=max_time, archives=bool(archives), load=load)):
+        return answer['ctype'], answer['name']
+    got = got or ladder(url, lambda g: g if g.is_pdf() else None, archives, max_time, load=load)
     if not got:
         return '', ''
     with open(path, 'wb') as f:
@@ -161,6 +164,8 @@ def fetch_pdf(url, path, max_time=60, archives=False, load=False):
 
 def fetch_page(url, max_time=25):
     """(HTML, final URL) of the live page at url by the first step that isn't refused, or ('', url)."""
+    if (program := compiled.program()) and (answer := compiled.call(program, 'page', url=url, max_time=max_time)):
+        return answer['html'], answer['url']
     got = ladder(url, lambda g: g if not g.is_pdf() else None, archives=False, max_time=max_time)
     return (got.text(), got.url) if got else ('', url)
 

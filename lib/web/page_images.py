@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote, urlparse
 from lib.config import COLOR_FIGURES, ENABLE_IMAGE_COMPRESSION, GRAYSCALE_FIGURES, IMAGE_JOBS, INVERT_FIGURES
 from lib import figures, files, imaging, state, yt
-from lib.web import http, ladder, links, safari
+from lib.web import compiled, http, ladder, links, safari
 
 
 def _find_image(images_dict, src):
@@ -83,10 +83,17 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
     copies = copies or {}
     headers = IMAGE_HEADERS | ({'Referer': source_url} if source_url else {})
     failed = {}   # src → why it couldn't be got (what the site answered)
+    tmp_name = lambda i: os.path.join(img_dir, f'.{filename_base}-{i}.download')
+    # With defuddle-web: the downloads all at once, IMAGE_JOBS at a time; src → None (got) or why not
+    downloaded = {}
+    todo = [(src, tmp_name(i)) for i, src in enumerate(srcs) if src.startswith('http') and not _local_copy(src, copies)]
+    if todo and (program := compiled.program()) and (answer := compiled.call(
+            program, 'images', items=todo, headers=headers, jobs=IMAGE_JOBS)):
+        downloaded = {src: answer['failed'].get(src) for src, _ in todo}
 
     def fetch(i, src):
         """Save one image under a temporary name; returns its final path, or None."""
-        tmp_path = os.path.join(img_dir, f'.{filename_base}-{i}.download')
+        tmp_path = tmp_name(i)
         final = None
         if src.startswith('http'):
             def _write(data):
@@ -95,15 +102,21 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
                 return imaging._is_valid_image(tmp_path) or None
 
             try:
-                local = _local_copy(src, copies)
-                ok = (local and _write(local)) or \
-                    (http.curl(src, '-o', tmp_path, max_time=30).returncode == 0 and os.path.exists(tmp_path)
-                     and imaging._is_valid_image(tmp_path)) or \
-                    ladder.ladder(src, lambda got: _write(got.body), ladder.IMAGE_ARCHIVE_STEPS, 30, headers=headers, quiet=True)
+                local, why = _local_copy(src, copies), None
+                if not local and src in downloaded:   # already done by defuddle-web
+                    why = downloaded.pop(src)
+                    ok = why is None
+                else:
+                    ok = (local and _write(local)) or \
+                        (http.curl(src, '-o', tmp_path, max_time=30).returncode == 0 and os.path.exists(tmp_path)
+                         and imaging._is_valid_image(tmp_path)) or \
+                        ladder.ladder(src, lambda got: _write(got.body), ladder.IMAGE_ARCHIVE_STEPS, 30, headers=headers,
+                                      quiet=True)
                 if ok:
                     final = imaging.finalize_image(tmp_path)
                 else:
-                    failed[src] = next(iter(state.refused.get(src) or []), ': not found or not an image').split(': ', 1)[1]
+                    failed[src] = why or next(iter(state.refused.get(src) or []),
+                                              ': not found or not an image').split(': ', 1)[1]
             except Exception:
                 final = None
                 failed[src] = 'error'
