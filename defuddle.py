@@ -8597,9 +8597,11 @@ def _snapshot(find, raw=True):
         if not raw:
             got = curl_get(snapshot, max_time=max_time)
             return got and dict(got, url=snapshot, archive_url=snapshot)
-        body = wayback_get(re.sub(r'(/\d{14})[a-z_]*/', r'\1id_/', snapshot, count=1)) \
-            if 'web.archive.org' in snapshot else (curl_get(re.sub(r'(/\d{14})[a-z_]*/', r'\1id_/', snapshot, count=1),
-                                                            max_time=max_time) or {}).get('body')
+        raw_url = re.sub(r'(/\d{14})[a-z_]*/', r'\1id_/', snapshot, count=1)
+        if 'web.archive.org' not in snapshot:   # keeps the archive's status, so blocked() sees a 429
+            got = curl_get(raw_url, max_time=max_time)
+            return got and dict(got, url=snapshot, archive_url=snapshot)
+        body = wayback_get(raw_url)
         return _got(200, snapshot, {}, body, archive_url=snapshot) if body else None
     return get
 
@@ -8659,6 +8661,8 @@ _BLOCK_PAGES = [
     (re.compile(rb'Undeclared Automated Tool', re.I),
      'the site wants scripts to say who they are (set CONTACT_NAME and CONTACT_EMAIL)'),
     (re.compile(rb'<title>\s*DDoS-Guard', re.I), "DDoS-Guard's browser check"),
+    (re.compile(rb'flagged\s+it\s+as\s+suspected\s+abusive\s+bot\s+traffic', re.I),   # wayback_get keeps no status
+     "the Wayback Machine's rate limit"),
     (re.compile(rb'<title>\s*(?:Checking your browser|Preparing to download \.\.\.)|namedItem\("solution"\)', re.I),
      'a browser check'),
 ]
