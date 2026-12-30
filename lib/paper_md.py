@@ -1,6 +1,6 @@
 """Markdown of papers: structure, keywords and LaTeX metadata."""
 
-import html, re
+import re
 from lib import latex_md, mdtext, pdf_clean
 
 
@@ -69,7 +69,7 @@ def fix_paper_markdown(md, latex=False):
     def _caption_text(raw):
         # MathML holds the rendered formula and its LaTeX: keep only the LaTeX
         raw = re.sub(r'<math\b.*?<annotation[^>]*>(.*?)</annotation>.*?</math>', r'$\1$', raw, flags=re.DOTALL)
-        return html.unescape(re.sub(r'<[^>]+>', '', raw)).strip()
+        return mdtext.strip_tags(raw).strip()
     def _figure_to_md(m):
         block = m.group(0)
         srcs = re.findall(_fig_src, block)

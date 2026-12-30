@@ -361,8 +361,8 @@ def _isbn_lookup(isbn):
     main author as a name), every other field from the first that has it; {} when none knows it."""
     found = []
     try:
-        data = json.loads(http.curl(f'https://openlibrary.org/api/books?bibkeys=ISBN:{isbn}&format=json&jscmd=data',
-                               max_time=15).stdout or b'{}').get(f'ISBN:{isbn}')
+        data = (http.get_json(f'https://openlibrary.org/api/books?bibkeys=ISBN:{isbn}&format=json&jscmd=data')
+                or {}).get(f'ISBN:{isbn}')
     except (OSError, subprocess.SubprocessError, ValueError):
         data = None
     if data:
@@ -372,8 +372,7 @@ def _isbn_lookup(isbn):
                       'published': year.group(0) if year else ''})
     found.append(_loc_lookup(isbn))
     try:
-        items = json.loads(http.curl(f'https://www.googleapis.com/books/v1/volumes?q=isbn:{isbn}',
-                                max_time=15).stdout or b'{}').get('items') or []
+        items = (http.get_json(f'https://www.googleapis.com/books/v1/volumes?q=isbn:{isbn}') or {}).get('items') or []
     except (OSError, subprocess.SubprocessError, ValueError):
         items = []
     if items:

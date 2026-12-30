@@ -8,6 +8,11 @@ _HTML_TAG = re.compile(r'</?[a-zA-Z!][^<>]*>')
 _AUTOLINK = re.compile(r'<(?:https?|ftp)://[^\s<>]+>|<mailto:[^\s<>]+>')
 
 
+def strip_tags(text, sep=''):
+    """text without its HTML tags (each replaced by sep), entities unescaped."""
+    return html.unescape(re.sub(r'<[^>]+>', sep, text))
+
+
 def _strip_html_preserve_math(text):
     """Strip HTML tags while leaving $...$ and $$...$$ content, code blocks and `inline code` untouched
     (#include <mpfr.h>, vector<int> are code, not tags)."""
@@ -88,7 +93,7 @@ def _md_wrap(inner, mark):
 
 
 def _md_code(inner, in_table):
-    text = html.unescape(re.sub(r'<[^>]+>', '', inner))
+    text = strip_tags(inner)
     tick = '``' if '`' in text else '`'
     pad = ' ' if tick == '``' else ''
     if in_table and '|' in text:     # Obsidian shows '\|' inside code in a table: only HTML can write it

@@ -22,8 +22,7 @@ def wayback_snapshot(url):
     """Return the most recent Wayback Machine snapshot URL, or None."""
     try:
         api = f'https://archive.org/wayback/available?url={quote(url, safe="")}'
-        result = http.curl(api, max_time=10, text=True, follow=False)
-        data = json.loads(result.stdout)
+        data = http.get_json(api, max_time=10, follow=False) or {}
         snapshot = data.get('archived_snapshots', {}).get('closest', {})
         if snapshot.get('available'):
             return snapshot['url']
@@ -93,12 +92,12 @@ def wayback_save(url):
     auth = ('-H', f'Authorization: LOW {INTERNET_ARCHIVE_API_KEY}', '-H', 'Accept: application/json', '--location-trusted')
     print('Saving a fresh Wayback Machine snapshot...', file=sys.stderr, flush=True)
     try:
-        r = json.loads(http.curl('https://web.archive.org/save', *auth, '--data-urlencode', f'url={url}',
-                            '-d', 'if_not_archived_within=1d', max_time=60, text=True).stdout)
+        r = http.get_json('https://web.archive.org/save', *auth, '--data-urlencode', f'url={url}',
+                          '-d', 'if_not_archived_within=1d', max_time=60) or {}
         job, deadline = r.get('job_id'), time.time() + WAYBACK_SAVE_WAIT
         while job and time.time() < deadline:
             time.sleep(3)
-            r = json.loads(http.curl(f'https://web.archive.org/save/status/{job}', *auth, max_time=20, text=True).stdout)
+            r = http.get_json(f'https://web.archive.org/save/status/{job}', *auth, max_time=20) or {}
             if r.get('status') == 'success':
                 return f"https://web.archive.org/web/{r['timestamp']}/{r['original_url']}"
             if r.get('status') != 'pending':
@@ -117,7 +116,7 @@ def common_crawl_page(url):
     if COMMON_CRAWL_INDEXES <= 0:
         return None
     try:
-        crawls = json.loads(http.curl('https://index.commoncrawl.org/collinfo.json', max_time=15, text=True).stdout)
+        crawls = http.get_json('https://index.commoncrawl.org/collinfo.json') or []
         for crawl in crawls[:COMMON_CRAWL_INDEXES]:
             r = http.curl(crawl['cdx-api'], '-G', '--data-urlencode', f'url={url}', '-d', 'output=json',
                      '-d', 'filter==status:200', max_time=20, text=True)

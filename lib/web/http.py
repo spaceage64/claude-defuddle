@@ -1,6 +1,6 @@
 """Fetching: curl, and the Got answer every step returns."""
 
-import os, re, subprocess, tempfile
+import json, os, re, subprocess, tempfile
 from dataclasses import dataclass
 from lib.config import CRAWLER_AGENT
 
@@ -42,6 +42,14 @@ class Got:
             return self.body.decode(m.group(1) if m else 'utf-8', errors='replace')
         except LookupError:
             return self.body.decode('utf-8', errors='replace')
+
+
+def get_json(url, *options, max_time=15, follow=True):
+    """The JSON an API answers url with (curl, with these extra options), or None."""
+    try:
+        return json.loads(curl(url, *options, max_time=max_time, follow=follow).stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
 
 
 def curl_get(url, headers=None, max_time=25):

@@ -4,13 +4,13 @@ import os, re, shlex, shutil, subprocess, sys, time, unicodedata
 from urllib.parse import quote
 from lib.config import SHADOW_BASE_URL, SHADOW_WAIT
 from lib import files, jobs, paper_meta, state, vault
-from lib.web import ladder, links
+from lib.web import http, ladder, links
 
 
 def openalex_free(doi):
     """Free copies of a paper according to OpenAlex: (direct PDF links, page with the free
     version or None). The page is for publishers that block scripts but show the PDF in a browser."""
-    data = paper_meta._get_json(f'https://api.openalex.org/works/doi:{quote(doi)}?select=open_access,best_oa_location,locations')
+    data = http.get_json(f'https://api.openalex.org/works/doi:{quote(doi)}?select=open_access,best_oa_location,locations')
     if not data or not (data.get('open_access') or {}).get('is_oa'):
         return [], None
     locs = [data.get('best_oa_location') or {}] + [l for l in data.get('locations') or [] if l.get('is_oa')]

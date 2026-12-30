@@ -2,6 +2,7 @@
 
 import functools, inspect, json, os, plistlib, re, shutil, subprocess, sys, tempfile, time
 from lib.config import BROWSER
+from lib import programs
 from lib.web import http
 
 
@@ -47,13 +48,6 @@ _BROWSERS = [(r'safari', ('safari', 'safari')), (r'edge|msedge', ('edge', 'chrom
              (r'chromium', ('chromium', 'chrome')), (r'chrome|vivaldi|arc|thebrowser|opera', ('chrome', 'chrome'))]
 
 
-def _run(*cmd):
-    try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return ''
-
-
 def _default_browser():
     """(name, installed version) of the default web browser, or ('', '')."""
     if sys.platform == 'darwin':
@@ -67,7 +61,7 @@ def _default_browser():
         except (OSError, plistlib.InvalidFileException, ValueError):
             app = 'com.apple.safari'
         name = next((n for p, (n, _) in _BROWSERS if re.search(p, app, re.I)), '')
-        path = next(iter(_run('mdfind', f'kMDItemCFBundleIdentifier == "{app}"').split('\n')), '')
+        path = next(iter(programs.run('mdfind', f'kMDItemCFBundleIdentifier == "{app}"').split('\n')), '')
         if app.lower() == 'com.apple.safari' or not path:
             path = path or '/Applications/Safari.app'
         try:
@@ -77,19 +71,19 @@ def _default_browser():
             return name, ''
     if sys.platform == 'win32':
         key = r'HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice'
-        prog = (re.search(r'ProgId\s+REG_SZ\s+(\S+)', _run('reg', 'query', key)) or [None, ''])[1]
+        prog = (re.search(r'ProgId\s+REG_SZ\s+(\S+)', programs.run('reg', 'query', key)) or [None, ''])[1]
         name = next((n for p, (n, _) in _BROWSERS if re.search(p, prog, re.I)), '')
         beacon = {'chrome': r'HKCU\Software\Google\Chrome\BLBeacon', 'edge': r'HKCU\Software\Microsoft\Edge\BLBeacon',
                   'brave': r'HKCU\Software\BraveSoftware\Brave-Browser\BLBeacon',
                   'firefox': r'HKLM\SOFTWARE\Mozilla\Mozilla Firefox'}.get(name)
-        out = _run('reg', 'query', beacon) if beacon else ''
+        out = programs.run('reg', 'query', beacon) if beacon else ''
         m = re.search(r'(?:version|CurrentVersion)\s+REG_SZ\s+([\d.]+)', out)
         return name, m.group(1) if m else ''
-    desktop = _run('xdg-settings', 'get', 'default-web-browser').strip()
+    desktop = programs.run('xdg-settings', 'get', 'default-web-browser').strip()
     name = next((n for p, (n, _) in _BROWSERS if re.search(p, desktop, re.I)), '')
     command = {'chrome': 'google-chrome', 'chromium': 'chromium', 'edge': 'microsoft-edge',
                'brave': 'brave-browser', 'firefox': 'firefox'}.get(name)
-    m = re.search(r'(\d+(?:\.\d+)+)', _run(command, '--version')) if command and shutil.which(command) else None
+    m = re.search(r'(\d+(?:\.\d+)+)', programs.run(command, '--version')) if command and shutil.which(command) else None
     return name, m.group(1) if m else ''
 
 
@@ -109,7 +103,7 @@ def _sec_ch_ua(major, brand):
 def _language():
     """Accept-Language from the system's first language, as browsers send it: en-GB,en;q=0.9."""
     if sys.platform == 'darwin':
-        m = re.search(r'"?([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*)"?\s*[,)]', _run('defaults', 'read', '-g', 'AppleLanguages'))
+        m = re.search(r'"?([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*)"?\s*[,)]', programs.run('defaults', 'read', '-g', 'AppleLanguages'))
         lang = m.group(1) if m else ''
     else:
         import locale

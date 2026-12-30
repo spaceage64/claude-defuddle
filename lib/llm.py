@@ -21,11 +21,10 @@ def older_gemini_models(alias, newest=False):
     family = re.fullmatch(r'gemini-(.+)-latest', alias)
     if not family:
         return []
-    try:
-        r = http.curl(f'https://generativelanguage.googleapis.com/v1beta/models?key={AI_API_KEY}&pageSize=1000', max_time=10)
-        listed = json.loads(r.stdout).get('models', [])
-    except (OSError, subprocess.SubprocessError, ValueError):
+    data = http.get_json(f'https://generativelanguage.googleapis.com/v1beta/models?key={AI_API_KEY}&pageSize=1000', max_time=10)
+    if not isinstance(data, dict):
         return []
+    listed = data.get('models', [])
     versions = []
     for m in listed:
         v = re.fullmatch(r'models/(gemini-(\d+(?:\.\d+)*)-([a-z-]+))', m.get('name', ''))

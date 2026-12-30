@@ -1,8 +1,10 @@
 """Pages to Markdown: defuddle's parser, a site's own .md source, title fixes."""
 
 import functools, html, json, os, re, shutil, subprocess
+from typing import TypedDict
 from urllib.parse import quote, unquote, urljoin, urlparse
 from lib.config import BROWSER_UA, MIN_WORDS
+from lib import mdtext, programs
 from lib.web import archives, checks, http, links
 
 
@@ -30,7 +32,7 @@ def _defuddle_dist():
     exe = shutil.which('defuddle')
     found = [os.path.dirname(os.path.realpath(exe))] if exe else []
     if not (found and os.path.isfile(os.path.join(found[0], 'node.js'))) and shutil.which('npm'):
-        root = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True, timeout=30).stdout.strip()
+        root = programs.run('npm', 'root', '-g', timeout=30).strip()
         found.append(os.path.join(root, 'defuddle', 'dist'))
     return next((d for d in found if os.path.isfile(os.path.join(d, 'node.js'))), None)
 
@@ -89,7 +91,7 @@ def html_to_markdown(html_str):
     fences = []
 
     def stash_fence(m):
-        fences.append('\n\n```\n' + html.unescape(re.sub(r'<[^>]+>', '', m.group(1))).strip() + '\n```\n')
+        fences.append('\n\n```\n' + mdtext.strip_tags(m.group(1)).strip() + '\n```\n')
         return f'\x00{len(fences) - 1}\x00'
 
     # Only fences outside <pre> mean the page embeds raw markdown; a ``` inside a code sample doesn't
@@ -137,7 +139,26 @@ def html_to_markdown(html_str):
     return html_str.strip()
 
 
-def page_dict(content, url, title='', **more):
+class Page(TypedDict, total=False):
+    """A page as the steps pass it on (a plain dict; this names its fields). defuddle's parser gives
+    most of them; text got another way (a .md source, an archived API, stripped HTML) is made into
+    one by page_dict."""
+    content: str          # the page as Markdown
+    wordCount: int
+    title: str
+    site: str             # the site's name, else its host without www.
+    author: str
+    published: str        # a date, as the page gives it
+    updated: str          # a CMS's last change (archived content API)
+    description: str
+    metaTags: list        # the page's <meta> tags: scholarly pages are recognised by them
+    schemaOrgData: object # its schema.org data, which may state the article's length
+    declaredWords: int    # that stated length (0: none), kept from step to step
+    archive_url: str      # the archived copy it was read from (a second 'url' in the note)
+    pdf: bool             # the link gave a PDF instead (fetch_article)
+
+
+def page_dict(content, url, title='', **more) -> Page:
     """A page as the parser gives one (content, wordCount, title, site, author, published), for text
     got another way: the site is url's, no author or date unless more has them."""
     return {'content': content, 'wordCount': len(content.split()), 'title': title,
@@ -147,7 +168,7 @@ def page_dict(content, url, title='', **more):
 def html_title(page):
     """The text of a page's <title>, or ''."""
     m = re.search(r'<title[^>]*>(.*?)</title>', page, re.IGNORECASE | re.DOTALL)
-    return html.unescape(re.sub(r'<[^>]+>', '', m.group(1))).strip() if m else ''
+    return mdtext.strip_tags(m.group(1)).strip() if m else ''
 
 
 def img_sources(page, base):
@@ -169,7 +190,7 @@ def html_as_markdown(page, url):
     if not title:
         h1_m = re.search(r'<h1[^>]*>(.*?)</h1>', raw, re.IGNORECASE | re.DOTALL)
         if h1_m:
-            title = html.unescape(re.sub(r'<[^>]+>', '', h1_m.group(1))).strip()
+            title = mdtext.strip_tags(h1_m.group(1)).strip()
     return page_dict(html_to_markdown(raw), url, title)
 
 
@@ -203,7 +224,7 @@ def _names_site(text, host, only=False):
     return len(name) > 1 and (name in (joined, initials) if only else name in joined or name == initials)
 
 
-def parse_page(page, url, original=None):
+def parse_page(page, url, original=None) -> Page:
     """A fetched page parsed like a live one, so only the real content is kept: page is its HTML
     (or plain text), url where it came from (its links and the parser's site rules go by it),
     original the live link when url is an archived copy. The script-strip conversion only when

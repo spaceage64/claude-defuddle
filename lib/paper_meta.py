@@ -3,7 +3,7 @@
 import html, json, os, random, re, shutil, subprocess, sys, time
 from urllib.parse import quote, unquote, urljoin, urlparse
 from lib.config import CRAWLER_AGENT, ENABLE_PDF, SHADOW_BASE_URL
-from lib import books, paper_download, vault
+from lib import books, mdtext, paper_download, vault
 from lib.web import http, ladder
 
 
@@ -279,25 +279,17 @@ def _crossref(path, max_time=15):
     print(f'Crossref did not answer for {path}', file=sys.stderr)
     return None
 
-def _get_json(url):
-    """GET a JSON API, or None."""
-    try:
-        r = http.curl(url, '-A', CRAWLER_AGENT)
-        return json.loads(r.stdout.decode('utf-8', errors='replace'))
-    except Exception:
-        return None
-
 def _ncbi_doi(path):
     """DOI for a PubMed, PMC or Europe PMC article page, via NCBI's APIs, or None."""
     m = re.search(r'\b(PMC\d+)', path, re.IGNORECASE)
     if m:
-        data = _get_json('https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/'
+        data = http.get_json('https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/'
                          f'?ids={m.group(1).upper()}&format=json&tool=defuddle')
         recs = (data or {}).get('records') or [{}]
         return recs[0].get('doi')
     m = re.match(r'/(?:article/MED/|abstract/MED/)?(\d{5,9})\b', path, re.IGNORECASE)
     if m:
-        data = _get_json('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi'
+        data = http.get_json('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi'
                          f'?db=pubmed&id={m.group(1)}&retmode=json&tool=defuddle')
         ids = ((data or {}).get('result') or {}).get(m.group(1), {}).get('articleids', [])
         return next((i['value'] for i in ids if i.get('idtype') == 'doi'), None)
@@ -307,12 +299,12 @@ def _index_doi(host, path):
     """DOI for an OpenAlex or Semantic Scholar work page, or None (arXiv papers get their arXiv DOI)."""
     if host.endswith('openalex.org'):
         m = re.search(r'\b(W\d+)', path)
-        data = _get_json(f'https://api.openalex.org/works/{m.group(1)}?select=doi,ids') if m else None
+        data = http.get_json(f'https://api.openalex.org/works/{m.group(1)}?select=doi,ids') if m else None
         doi = (data or {}).get('doi') or ''
         return re.sub(r'^https?://doi\.org/', '', doi) or None
     m = re.search(r'\b([0-9a-f]{40})\b', path)
     if m:
-        data = _get_json(f'https://api.semanticscholar.org/graph/v1/paper/{m.group(1)}?fields=externalIds')
+        data = http.get_json(f'https://api.semanticscholar.org/graph/v1/paper/{m.group(1)}?fields=externalIds')
         ids = (data or {}).get('externalIds') or {}
         if ids.get('DOI'):
             return ids['DOI']
@@ -504,7 +496,7 @@ def _crossref_text(text):
     """A Crossref title without its markup: <i>, <b>, <sub>, <sup>, <scp>, MathML and the like, with
     the space Crossref leaves before a small-caps part (C <scp>oz</scp> -> Coz)."""
     text = re.sub(r'(?<=\b[A-Z])\s+(?=<scp>)', '', text or '')   # also a line break and indent before it
-    text = html.unescape(re.sub(r'<[^>]+>', '', text))
+    text = mdtext.strip_tags(text)
     return re.sub(r'\s+', ' ', text).strip()
 
 

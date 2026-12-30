@@ -71,7 +71,7 @@ def _rfc_v3_front(page):
     dl = re.search(r'<dl id="identifiers">(.*?)</dl>', page, re.S)
     if not dl:
         return ''
-    clean = lambda t: re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', t))).strip()
+    clean = lambda t: re.sub(r'\s+', ' ', mdtext.strip_tags(t, ' ')).strip()
     left, right, published = [], [], ''
     for label, value in re.findall(r'<dt[^>]*>(.*?)</dt>\s*<dd[^>]*>(.*?)</dd>', dl.group(1), re.S):
         label = clean(label).rstrip(':')
@@ -98,7 +98,7 @@ def _rfc_text_markdown(page, number):
     text = re.sub(r'<a\s[^>]*href="([^"]*)"[^>]*>(.*?)</a>',
                   lambda m: '\ue000' + html.unescape(m.group(1)) + '\ue001' + re.sub(r'<[^>]+>', '', m.group(2)) + '\ue002',
                   text, flags=re.S)
-    text = html.unescape(re.sub(r'<[^>]+>', '', text))
+    text = mdtext.strip_tags(text)
     visible = lambda l: re.sub('[\ue000-\ue021]', '', _LINK.sub(lambda m: m.group(2), l))
     # Page footers and headers the HTML doesn't mark: "Paxson, et al.  Standards Track  [Page 11]"
     page_line = re.compile(r'^\S.*\S\s{2,}\[Page \d+\]$|^RFC \d+\s{2,}.*\S\s{2,}\w+ \d{4}$')
@@ -253,7 +253,7 @@ def _rfc_v3_markdown(page, number):
     # dates as plain text, the addresses section taken out here and added after the body, one line per entry
     page = re.sub(r'<span class="contact-name">(.*?)</span>', lambda m: re.sub(r'\s+', ' ', m.group(1)), page, flags=re.S)
     page = re.sub(r'<time\b[^>]*>(.*?)</time>', r'\1', page, flags=re.S)   # a reference's date, at the end of the page
-    clean = lambda t: re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', t))).strip()
+    clean = lambda t: re.sub(r'\s+', ' ', mdtext.strip_tags(t, ' ')).strip()
     authors = ''
     if m := re.search(r'<section id="[^"]+">\s*<h2 id="name-authors?-address(?:es)?">(.*?)</h2>(.*?)</section>', page, re.S):
         cards = ['\n'.join(_rfc_md_escape(t) for d in re.findall(r'<div\b[^>]*>(.*?)</div>', card, re.S) if (t := clean(d)))
@@ -263,7 +263,7 @@ def _rfc_v3_markdown(page, number):
     # Section and reference targets: heading text by id
     headings, refs = {}, {}
     for sec in re.finditer(r'<section id="([^"]+)">\s*<h(\d)[^>]*>(.*?)</h\2>', page, re.S):
-        title = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', '', sec.group(3)))).strip()
+        title = re.sub(r'\s+', ' ', mdtext.strip_tags(sec.group(3))).strip()
         headings[sec.group(1)] = title
         if m := re.search(r'id="(name-[^"]+)"', sec.group(0)):
             headings[m.group(1)] = title
@@ -274,7 +274,7 @@ def _rfc_v3_markdown(page, number):
         heads = list(re.finditer(r'<h(\d)[^>]*>(.*?)</h\1>', page[max(0, dl.start() - 3000):dl.start()], re.S))
         if not heads:
             continue
-        title = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', '', heads[-1].group(2)))).strip()
+        title = re.sub(r'\s+', ' ', mdtext.strip_tags(heads[-1].group(2))).strip()
         for rid in re.findall(r'<dt id="([^"]+)"', dl.group(1)):
             refs[rid] = title
     # Any other target (a table, figure or paragraph): the section it is in
@@ -285,7 +285,7 @@ def _rfc_v3_markdown(page, number):
                 (i := bisect.bisect(starts, (tid.start(), '\uffff'))):
             headings[tid.group(1)] = starts[i - 1][1]
     page = re.sub(r'<a\s[^>]*href="(#[^"]*)"[^>]*>(.*?)</a>',
-                  lambda m: '\ue000' + m.group(1) + '\ue001' + html.unescape(re.sub(r'<[^>]+>', '', m.group(2))).strip() + '\ue002',
+                  lambda m: '\ue000' + m.group(1) + '\ue001' + mdtext.strip_tags(m.group(2)).strip() + '\ue002',
                   page, flags=re.S)
     # defuddle's clutter filter drops a whole section whose id ("client-share", "shared-secret"),
     # heading ("New Cookie for NTPv4", "Terms and Abbreviations") or text reads like a share
