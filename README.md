@@ -20,7 +20,7 @@ brew install defuddle yt-dlp
 git clone https://github.com/spaceage64/claude-defuddle <skills folder>/defuddle
 ```
 
-**3. Set where notes are saved:** open `defuddle.py` in the skill's folder and set `VAULT_PATH` near the top:
+**3. Set where notes are saved:** open `settings.py` in the skill's folder and set `VAULT_PATH` near the top:
 
 ```python
 VAULT_PATH = '/your/path/to/obsidian/vault'
@@ -40,7 +40,7 @@ VAULT_PATH = '/your/path/to/obsidian/vault'
 }
 ```
 
-**5. Recommended: add a free Gemini key** for summaries ([get one here](https://aistudio.google.com/apikey)) in `defuddle.py`:
+**5. Recommended: add a free Gemini key** for summaries ([get one here](https://aistudio.google.com/apikey)) in `settings.py`:
 
 ```python
 GEMINI_API_KEY = 'YOUR_KEY'
@@ -62,10 +62,12 @@ Claude reads the clean version and asks whether to save it. Tell it a folder nam
 - `pipx install marker-pdf` — convert PDFs locally (otherwise the [Datalab](https://datalab.to) API)
 - `brew install uv pngquant jpegoptim` — smaller images and PDFs
 - `brew install uv` — mimics your browser (and Chrome) to load pages
-- `CONTACT_NAME` and `CONTACT_EMAIL` in `defuddle.py` (or your keys file) — for sites that only answer scripts that say who they are, like the SEC; Crossref and OpenAlex also answer faster with an email
-- `SAFARI_LOAD = True` in `defuddle.py` (macOS) — a link that every fetch refuses is loaded in a hidden Safari window (scrolled, read as shown or from Safari's cache) while you keep working; only a human check (a captcha) opens in a tab for you to pass, and defuddle goes on by itself. Turn on Safari > Develop > Allow JavaScript from Apple Events
+- `CONTACT_NAME` and `CONTACT_EMAIL` in `settings.py` (or your keys file) — for sites that only answer scripts that say who they are, like the SEC; Crossref and OpenAlex also answer faster with an email
+- `SAFARI_LOAD = True` in `settings.py` (macOS) — a link that every fetch refuses is loaded in a hidden Safari window (scrolled, read as shown or from Safari's cache) while you keep working; only a human check (a captcha) opens in a tab for you to pass, and defuddle goes on by itself. Turn on Safari > Develop > Allow JavaScript from Apple Events
 - `BROWSER_WAIT` — without that, a refused link opens in your browser and defuddle waits until you let it load or save it to your downloads folder (closing the tab skips it)
 
-All other settings (images, PDFs, paywalls, AI provider) are explained at the top of `defuddle.py`, from basic to advanced.
+All other settings (images, PDFs, paywalls, AI provider) are explained in `settings.py`, from basic to advanced.
+
+The code: `defuddle.py` starts it, `lib/` does the work (web pages in `lib/web/`).
 
 Made for macOS; Linux may work but is untested.

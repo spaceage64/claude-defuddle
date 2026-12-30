@@ -55,7 +55,7 @@ python3 <skill folder>/defuddle.py \
 - `--filename`: optional override; script auto-generates from the title via AI if omitted; with several links, give one `--filename` per link in the same order (see “Several links” below)
 - `--method`: use only this step of the ladder (the steps are described above)
 - `--source` (a local `.html`/`.webarchive` page or PDF the user saved): the link it was saved from, used as the note's source; give it once per file in a batch. A saved page without it uses the address the file names (Chrome's “saved from” comment, a webarchive's URL, the canonical link), if any.
-- `--keep-pdf` / `--no-keep-pdf` (papers and PDFs): save the original PDF next to the note, with the same name (`{filename}.pdf`), compressed when `ENABLE_PDF_COMPRESSION` is on. The default comes from `KEEP_PDF` in `defuddle.py`; pass `--keep-pdf` or `--no-keep-pdf` when the user asks otherwise.
+- `--keep-pdf` / `--no-keep-pdf` (papers and PDFs): save the original PDF next to the note, with the same name (`{filename}.pdf`), compressed when `ENABLE_PDF_COMPRESSION` is on. The default comes from `KEEP_PDF` in `settings.py`; pass `--keep-pdf` or `--no-keep-pdf` when the user asks otherwise.
 - `--download` (YouTube only): also save the video to `vid/{filename}-001.mp4` next to the note (subtitles, chapters, metadata, thumbnail embedded) and embed the local file instead of YouTube. Use only when the user asks to download/keep a local copy. Takes several minutes for long videos — run it in the background.
 - `--video-quality` / `--audio-quality`: optional caps (max height e.g. `720p`; max audio kbps e.g. `64k` — ~48–64k is plenty for speech). `0` skips that track: `--video-quality 0` saves audio only to `aud/{filename}-001.m4a`; `--audio-quality 0` saves video without sound. Either option implies `--download`. Omitted → highest quality.
 - Several links: one command with all of them (see “Several links → one command” above). Progress lines are prefixed with the link's number. `--filename`, `--doi`, `--as`, `--pages`, `--method` and `--source` are given either **once** (applies to every link; not `--filename`) or **once per link, in the same order as the links**; `''` means none for that link (e.g. `--doi '' --doi 10.1/x`). Every other option applies to the whole batch. Example: `defuddle.py a.pdf "b c.pdf" --project kurisu --as doc --filename iso-a --filename iso-b`.
@@ -76,6 +76,6 @@ python3 <skill folder>/defuddle.py \
 
 Notes are saved to `{vault}/{folder}/defuddle/`. RFCs (DOI `10.17487/RFC…`, also IETF draft links that became an RFC) are named `{number, 5 digits}-{first author}-{a few words}` (e.g. `08633-reilly-ntp-best-practices`).
 
-The vault path is set via `VAULT_PATH` in `defuddle.py`. See README for setup.
+The vault path is set via `VAULT_PATH` in `settings.py`. See README for setup.
 
 4. Confirm the path printed by the script: "Saved to `{path}`"
