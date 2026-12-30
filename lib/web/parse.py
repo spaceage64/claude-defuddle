@@ -8,22 +8,7 @@ from lib import mdtext, programs
 from lib.web import archives, checks, http, links
 
 
-# Parses HTML that was fetched here with defuddle's own library, as the CLI parses a URL: with the
-# page's address, which its site rules (extractors) and links go by. The CLI reads HTML from stdin
-# without one.
-_DEFUDDLE_PARSE = r"""
-const [dist, url] = process.argv.slice(1);
-const { Defuddle } = require(dist + '/node');
-const { parseLinkedomHTML } = require(dist + '/utils/linkedom-compat');
-let page = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', c => page += c).on('end', async () => {
-  const r = await Defuddle(parseLinkedomHTML(page), url, { markdown: true, separateMarkdown: true });
-  const keys = ['content', 'title', 'description', 'domain', 'favicon', 'image', 'language', 'metaTags',
-                'parseTime', 'published', 'author', 'site', 'schemaOrgData', 'wordCount', 'contentMarkdown'];
-  process.stdout.write(JSON.stringify(Object.fromEntries(keys.filter(k => r[k] !== undefined).map(k => [k, r[k]]))));
-});
-"""
+# HTML fetched here is parsed by helpers/defuddle_parse.js, with defuddle's own library.
 
 
 @functools.cache
@@ -42,7 +27,7 @@ def fetch_defuddle(url, user_agent=None, page=None):
     page: parse this HTML (fetched elsewhere) as the page at url instead."""
     dist = _defuddle_dist() if page is not None else None
     if dist and shutil.which('node'):
-        cmd = ['node', '-e', _DEFUDDLE_PARSE, dist, url]
+        cmd = ['node', programs.helper('defuddle_parse.js'), dist, url]
     else:
         if page is not None:   # without the library: the CLI, with a <base> tag for the links
             base = f'<base href="{html.escape(url)}">'

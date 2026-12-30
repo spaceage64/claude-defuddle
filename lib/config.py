@@ -9,6 +9,7 @@ BROWSER_UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.3
 
 # defuddle.py: reruns and the links of a batch start it again
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'defuddle.py')
+HELPERS = os.path.join(os.path.dirname(SCRIPT), 'helpers')   # the scripts defuddle runs with uv, node, osascript
 
 
 def _setting(var, value=''):

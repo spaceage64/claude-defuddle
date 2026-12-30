@@ -4,12 +4,11 @@ import os, re, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from lib.config import SCRIPT, BROWSER_WAIT, FETCH_JOBS, MIN_FREE_MEMORY, PARALLEL_JOBS
 from lib import files, paper_note
-from lib.web import ladder
+from lib.web import steps
 
 
-METHODS = tuple(ladder.STEPS) + ('native', 'native-md', 'native-page')   # the ladder's steps; native* = browser (older name)
 # Options that can differ per link: (option, args attribute, allowed values or None)
-PER_LINK = (('--filename', 'filename', None), ('--method', 'method', METHODS), ('--doi', 'doi', None),
+PER_LINK = (('--filename', 'filename', None), ('--method', 'method', steps.METHODS), ('--doi', 'doi', None),
             ('--pages', 'pages', None), ('--as', 'as_type', ('doc', 'paper', 'book')), ('--source', 'source', None))
 
 
@@ -152,12 +151,7 @@ def run_batch(urls, argv, per_link=None):
 # bookmarks), sections with their pages (from the printed table of contents), code listings and
 # exercises that marker turns into headings, and the printed contents itself, which becomes tables.
 
-_BOOK_OUTLINE = '''
-import sys, json, pymupdf
-pymupdf.TOOLS.mupdf_display_errors(False)
-doc = pymupdf.open(sys.argv[1])
-print(json.dumps({'pages': doc.page_count, 'outline': [[l, t, p] for l, t, p in doc.get_toc()]}))
-'''
+# book outline: helpers/book_outline.py
 
 
 def in_background(fn, *args, **kwargs):

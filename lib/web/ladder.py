@@ -5,7 +5,7 @@ from dataclasses import replace
 from urllib.parse import quote, unquote, urlparse
 from lib.config import BROWSER_UA, CONTACT_EMAIL, CONTACT_NAME, INTERNET_ARCHIVE_API_KEY
 from lib import state
-from lib.web import archives, article, bpc, checks, http, imitate, safari
+from lib.web import archives, article, bpc, checks, http, imitate, safari, steps
 
 
 # ─── Getting a link: one ladder for pages and PDFs ────────────────────────────
@@ -68,42 +68,40 @@ def _common_crawl(url, max_time):
 
 
 # The archives in the order tried: (step, get); the same step name may come twice (a snapshot,
-# then a fresh capture)
+# then a fresh capture). The archive functions are looked up when a step runs (archives imports
+# modules that import this one)
 ARCHIVE_STEPS = [
-    ('wayback',      _snapshot(archives.wayback_snapshot)),
-    ('wayback',      _snapshot(archives.wayback_save)),
-    ('archive-is',   _snapshot(archives.archive_is_snapshot, raw=False)),
-    ('archive-is',   _snapshot(archives.archive_is_save, raw=False)),
-    ('arquivo',      _snapshot(archives.arquivo_snapshot)),
+    ('wayback',      _snapshot(lambda u: archives.wayback_snapshot(u))),
+    ('wayback',      _snapshot(lambda u: archives.wayback_save(u))),
+    ('archive-is',   _snapshot(lambda u: archives.archive_is_snapshot(u), raw=False)),
+    ('archive-is',   _snapshot(lambda u: archives.archive_is_save(u), raw=False)),
+    ('arquivo',      _snapshot(lambda u: archives.arquivo_snapshot(u))),
     ('common-crawl', _common_crawl),
 ]
 # Images: only copies of the file itself that already exist (archive.is keeps pages, not files, and a
 # fresh capture per image would take minutes)
 IMAGE_ARCHIVE_STEPS = [ARCHIVE_STEPS[0]] + [s for s in ARCHIVE_STEPS if s[0] in ('arquivo', 'common-crawl')]
-LIVE_STEPS = ('browser', 'chrome', 'contact', 'google')       # the link itself, fetched in different guises
-ARCHIVE_NAMES = ('wayback', 'archive-is', 'arquivo', 'common-crawl')
-STEPS = [*LIVE_STEPS, 'cache', *ARCHIVE_NAMES]
 
 
 def ladder_steps(url, archives=True, headers=None):
     """The steps for url, in order: (name, get), where get(url, max_time) gives a Got or None.
     archives: True for ARCHIVE_STEPS, or a list of archive steps; headers: sent by the live steps."""
-    steps = [('browser', _live(headers=headers))]
+    order = [('browser', _live(headers=headers))]
     if imitate._browser()[1] != 'chrome' and shutil.which('uv'):
-        steps.append(('chrome', _live(CHROME, headers=headers)))
+        order.append(('chrome', _live(CHROME, headers=headers)))
     if contact_agent():
-        steps.append(('contact', _live(CHROME, contact_agent(), headers)))
-    steps.append(('google', lambda u, t: http.curl_get(u, (headers or {}) | {'User-Agent': GOOGLEBOT_UA}, t)))
+        order.append(('contact', _live(CHROME, contact_agent(), headers)))
+    order.append(('google', lambda u, t: http.curl_get(u, (headers or {}) | {'User-Agent': GOOGLEBOT_UA}, t)))
     if sys.platform == 'darwin':   # what the user opened in Safari: refused live, but newer than an archive
-        steps.append(('cache', _cached))
+        order.append(('cache', _cached))
     if isinstance(archives, list):
-        steps += archives
+        order += archives
     elif archives:
-        steps += ARCHIVE_STEPS
+        order += ARCHIVE_STEPS
         if bpc.bpc_rule(url).get('archive_is'):   # sites whose bpc rule reads them from archive.is: right after your browser
-            steps = steps[:1] + [s for s in ARCHIVE_STEPS if s[0] == 'archive-is'] + \
-                    [s for s in steps[1:] if s[0] != 'archive-is']
-    return steps
+            order = order[:1] + [s for s in ARCHIVE_STEPS if s[0] == 'archive-is'] + \
+                    [s for s in order[1:] if s[0] != 'archive-is']
+    return order
 
 
 def ladder(url, take, archives=True, max_time=25, only=None, headers=None, quiet=False, load=False):
@@ -171,10 +169,10 @@ def fetch_for_method(url, method):
     """Fetch using one step of the ladder. Returns (d, used_method); d is {'pdf': True} when it
     gave a PDF. 'native', 'native-md' and 'native-page' are the browser step."""
     method = 'browser' if method.startswith('native') else method
-    if method not in STEPS:
+    if method not in steps.STEPS:
         return {}, method
     d, used, _ = article.fetch_article(url, only={method})
-    if not d and method in ARCHIVE_NAMES:
+    if not d and method in steps.ARCHIVE_NAMES:
         print({'wayback': 'No Wayback Machine snapshot found for this URL'
                           + ('' if INTERNET_ARCHIVE_API_KEY else ' (Save Page Now needs Internet Archive keys)') + '.',
                'common-crawl': 'Not in the newest Common Crawl crawls.',

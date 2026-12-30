@@ -3,7 +3,7 @@
 import glob, json, os, subprocess, sys, tempfile, time
 from urllib.parse import urlparse
 from lib.config import SAFARI_LOAD
-from lib import files, jobs, state
+from lib import files, jobs, programs, state
 from lib.web import bpc, checks, http, links, parse
 
 
@@ -63,14 +63,8 @@ def browser_cache(urls):
     return found
 
 
-# SAFARI_LOAD: Safari, driven by AppleScript (osascript -, then: mode, url, its site, more). Modes:
-#   load <window> <referrer> <link as JSON>: a tab in defuddle's hidden window (made once per Safari
-#     session; 0 = none yet) loads the link, coming from the referrer page when there is one (a bpc
-#     rule's: Safari then sends it as a real visitor's browser would); a loaded page is scrolled to its end (lazy images load) and its images waited
-#     for; the page is read as shown and the tab closes. Prints the window's id, the page's state,
-#     its address and the page.
-#   state: the state of the user's own tab on the link's site ('gone' without one)
-#   read: that tab scrolled and read like a loaded one, then closed; close: that tab closed
+# SAFARI_LOAD: Safari, driven by AppleScript (osascript -, then: mode, url, its site, more; the modes
+# load, state, read and close are described in the script).
 # A page's state (_SAFARI_STATE_JS): 'loading', 'check' (one of _BLOCK_PAGES a person can pass) or
 # 'loaded' (what it is, Python decides: blocked(), usable()). Loaded means complete; a page that is still
 # loading something after 60 s (an ad, a tracker) but has its HTML (interactive) counts then too.
@@ -80,138 +74,10 @@ _SAFARI_STATE_JS = """(function () {
   var html = document.documentElement.outerHTML.slice(0, 30000);
   return CHECKS.some(function (c) { return new RegExp(c, 'i').test(html) }) ? 'check' : 'loaded';
 })()""".replace('CHECKS', json.dumps([p.pattern.decode() for p, _, person in checks._BLOCK_PAGES if person]))
-_SAFARI_SCRIPT = r"""
-on pageState(t)
-	tell application "Safari" to return do JavaScript "STATE_JS" in t
-end pageState
-
--- The state once loaded: 'loaded' at once, 'check' when it stays one for 15 s (Cloudflare's
--- automatic check passes by itself in a few), 'loading' after 60 s (unless its HTML is there)
-on waitState(t)
-	set s to "loading"
-	set checks to 0
-	repeat 120 times
-		try
-			set s to pageState(t)
-		end try
-		if s is "loaded" then exit repeat
-		if s is "check" then
-			set checks to checks + 1
-			if checks ≥ 30 then exit repeat
-		end if
-		delay 0.5
-	end repeat
-	if s is "loading" then
-		try
-			tell application "Safari" to do JavaScript "window.defuddleLate = true" in t
-			set s to pageState(t)
-		end try
-	end if
-	return s
-end waitState
-
-on readTab(t)
-	tell application "Safari"
-		repeat 100 times
-			if (do JavaScript "window.scrollBy(0, innerHeight * 0.8); (scrollY + innerHeight + 2 >= document.documentElement.scrollHeight) + ''" in t) is "true" then exit repeat
-			delay 0.4
-		end repeat
-		repeat 20 times
-			delay 0.5
-			if (do JavaScript "[].every.call(document.images, function (i) { return i.complete }) + ''" in t) is "true" then exit repeat
-		end repeat
-		return do JavaScript "document.documentElement.outerHTML" in t
-	end tell
-end readTab
-
--- The user's newest tab on the site, or missing value (a hidden window's tabs aren't listed)
-on findTab(site)
-	set found to missing value
-	tell application "Safari"
-		repeat with w in windows
-			try
-				repeat with t in tabs of w
-					try
-						if (URL of t) contains site then set found to contents of t
-					end try
-				end repeat
-			end try
-		end repeat
-	end tell
-	return found
-end findTab
-
-on run argv
-	set {mode, u, site} to {item 1 of argv, item 2 of argv, item 3 of argv}
-	if mode is "load" then
-		set wid to (item 4 of argv) as integer
-		tell application "Safari"
-			if wid is 0 or not (exists window id wid) then
-				set wid to 0
-			else if visible of window id wid then
-				set wid to 0
-			end if
-			if wid is 0 then
-				make new document
-				set wid to id of front window
-				set visible of window id wid to false
-			end if
-			set refURL to item 5 of argv
-			if refURL is "" then set refURL to u
-			set t to make new tab at end of tabs of window id wid with properties {URL:refURL}
-		end tell
-		try
-			if refURL is not u then
-				waitState(t)
-				tell application "Safari" to do JavaScript "location.href = " & (item 6 of argv) in t
-				repeat 40 times
-					delay 0.5
-					try
-						tell application "Safari" to set here to do JavaScript "location.hostname" in t
-						if here contains site then exit repeat
-					end try
-				end repeat
-			end if
-			set s to waitState(t)
-			if s is "loaded" then
-				set page to readTab(t)
-			else
-				set page to ""
-				try
-					tell application "Safari" to set page to do JavaScript "document.documentElement.outerHTML" in t
-				end try
-			end if
-			tell application "Safari"
-				set here to URL of t
-				close t
-			end tell
-		on error e
-			tell application "Safari" to close t
-			error e
-		end try
-		return (wid as text) & linefeed & s & linefeed & here & linefeed & page
-	end if
-	set t to findTab(site)
-	if t is missing value then return "gone"
-	if mode is "state" then
-		try
-			return pageState(t)
-		on error
-			return "loading"
-		end try
-	end if
-	if mode is "read" then
-		set page to readTab(t)
-		tell application "Safari"
-			set here to URL of t
-			close t
-		end tell
-		return "loaded" & linefeed & here & linefeed & page
-	end if
-	tell application "Safari" to close t
-	return "closed"
-end run
-""".replace('STATE_JS', _SAFARI_STATE_JS.replace('\\', '\\\\').replace('"', '\\"').replace('\n', ' '))
+# The AppleScript: helpers/Hidden Safari Window.applescript, given to osascript on stdin with STATE_JS
+# filled in.
+with open(programs.helper('Hidden Safari Window.applescript'), encoding='utf-8') as _f:
+    _SAFARI_SCRIPT = _f.read().replace('STATE_JS', _SAFARI_STATE_JS.replace('\\', '\\\\').replace('"', '\\"').replace('\n', ' '))
 _SAFARI_WINDOW = os.path.join(tempfile.gettempdir(), 'defuddle-safari-window')   # its id, between runs
 
 

@@ -3,7 +3,7 @@
 import os, re, shlex, shutil, subprocess, sys, time, unicodedata
 from urllib.parse import quote
 from lib.config import SHADOW_BASE_URL, SHADOW_WAIT
-from lib import files, jobs, paper_meta, state, vault
+from lib import files, jobs, paper_meta, programs, state, vault
 from lib.web import http, ladder, links
 
 
@@ -45,12 +45,7 @@ def fetch_doi_pdf(doi, tmp_dir):
         return pdf_path
     return None
 
-_PDF_TEXT = """
-import sys, pymupdf
-pymupdf.TOOLS.mupdf_display_errors(False)
-doc = pymupdf.open(sys.argv[1])
-print(''.join(doc[i].get_text() for i in range(min(2, len(doc)))))
-"""
+# pdf text: helpers/pdf_text.py
 
 def _pdf_first_pages_text(path):
     """Text of the first two pages: pdftotext, else PyMuPDF via uv, else a raw byte scan."""
@@ -58,7 +53,7 @@ def _pdf_first_pages_text(path):
     if shutil.which('pdftotext'):
         cmds.append(['pdftotext', '-l', '2', '-q', path, '-'])
     if shutil.which('uv'):
-        cmds.append(['uv', 'run', '--no-project', '--quiet', '--with', 'pymupdf', 'python', '-c', _PDF_TEXT, path])
+        cmds.append(['uv', 'run', '--no-project', '--quiet', '--with', 'pymupdf', 'python',  programs.helper('pdf_text.py'), path])
     for cmd in cmds:
         try:
             text = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout

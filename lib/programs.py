@@ -1,6 +1,7 @@
 """Other programs: run one and read what it prints."""
 
-import subprocess
+import os, subprocess
+from lib.config import HELPERS
 
 
 def run(*cmd, timeout=10):
@@ -10,3 +11,9 @@ def run(*cmd, timeout=10):
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
     except (OSError, subprocess.SubprocessError):
         return ''
+
+
+def helper(name):
+    """The path of one of defuddle's helper scripts (helpers/): small programs in another language
+    (Python with its own packages through uv, JavaScript, AppleScript) that defuddle runs."""
+    return os.path.join(HELPERS, name)

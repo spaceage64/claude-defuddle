@@ -3,7 +3,7 @@
 import json, re
 from lib.config import MIN_WORDS
 from lib import state
-from lib.web import ladder
+from lib.web import steps
 
 
 
@@ -54,7 +54,7 @@ def blocked(got):
 def page_gone(url):
     """Every live step that answered said 404 or 410: the page doesn't exist (an archive may still
     have had it; those were tried before this is asked)."""
-    live = [r for r in state.refused.get(url) or [] if r.split(':')[0] in ladder.LIVE_STEPS]
+    live = [r for r in state.refused.get(url) or [] if r.split(':')[0] in steps.LIVE_STEPS]
     return bool(live) and all(r.endswith(('HTTP 404', 'HTTP 410')) for r in live)
 
 

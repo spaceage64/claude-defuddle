@@ -1,12 +1,12 @@
 """Fetching like the user's browser (curl_cffi through uv)."""
 
-import functools, inspect, json, os, plistlib, re, shutil, subprocess, sys, tempfile, time
+import functools, json, os, plistlib, re, shutil, subprocess, sys, tempfile, time
 from lib.config import BROWSER
 from lib import programs
 from lib.web import http
 
 
-# ─── Browser fetch and bpc site rules ─────────────────────────────────────────
+# ─── Browser fetch ────────────────────────────────────────────────────────────
 
 # A fetch that looks like the browser used here (BROWSER): curl_cffi's newest profile of that browser
 # up to its installed version gives the TLS (JA3/JA4) and HTTP/2 fingerprint; the user agent, client
@@ -14,32 +14,7 @@ from lib.web import http
 # BROWSER_UPDATE_DAYS, so profiles for new browser versions arrive.
 BROWSER_UPDATE_DAYS = 7
 BROWSER_CHECKED = '~/.cache/defuddle/curl_cffi-updated'
-_BROWSER_FETCH = r'''
-import json, re, sys
-from curl_cffi import requests, BrowserType
-url, name, family, installed, system, lang, extra, out, timeout = sys.argv[1:7] + [json.loads(sys.argv[7]), sys.argv[8], int(sys.argv[9])]
-macos = system.startswith('Macintosh')
-def version(d):   # safari270 = 27.0, safari2601 = 26.0.1, chrome154 = 154
-    return (int(d[:2]),) + tuple(int(x) for x in (d[2:3], d[3:]) if x) if family == 'safari' else (int(d),)
-profiles = {}
-for b in BrowserType:
-    m = re.fullmatch(family + r'(\d{2,})(_macos)?', b.value)
-    if m and (version(m.group(1)) not in profiles or bool(m.group(2)) == macos):
-        profiles[version(m.group(1))] = b.value
-want = tuple(int(x) for x in re.findall(r'\d+', installed)) or max(profiles)
-profile = profiles[max([v for v in profiles if v <= want] or profiles)]
-headers = {**browser_headers(name, family, installed or '.'.join(map(str, max([v for v in profiles if v <= want] or profiles))),
-                             system, lang), **extra}
-headers['Sec-Fetch-Site'] = 'cross-site' if 'Referer' in headers else 'none'
-try:
-    r = requests.get(url, impersonate=profile, headers=headers, timeout=timeout)
-    with open(out, 'wb') as f:
-        f.write(r.content)
-    print(json.dumps({'status': r.status_code, 'url': r.url, 'profile': profile,
-                      'headers': {k.lower(): v for k, v in r.headers.items()}}))
-except Exception as e:
-    print(json.dumps({'error': str(e), 'profile': profile}))
-'''
+# The fetch itself: helpers/browser_fetch.py, run with uv (curl_cffi).
 
 # Browsers by app id (macOS), ProgId (Windows) or .desktop name (Linux): (name, profile family).
 # Chromium browsers share Chrome's TLS; they differ in the brand they send in sec-ch-ua.
@@ -87,19 +62,6 @@ def _default_browser():
     return name, m.group(1) if m else ''
 
 
-def _sec_ch_ua(major, brand):
-    """sec-ch-ua as Chromium builds it for this major version: its brand, Chromium and a GREASE
-    brand whose characters, version and order follow from the major version."""
-    chars, versions = ' (:-./);=?_', ['8', '99', '24']
-    grease = (f'Not{chars[major % 11]}A{chars[(major + 1) % 11]}Brand', versions[major % 3])
-    brands = [grease, ('Chromium', str(major))] + ([(brand, str(major))] if brand else [])
-    orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] if brand else [[0, 1], [1, 0]]
-    order, out = orders[major % len(orders)], [None] * len(brands)
-    for i, b in enumerate(brands):
-        out[order[i]] = b
-    return ', '.join(f'"{b}";v="{v}"' for b, v in out)
-
-
 def _language():
     """Accept-Language from the system's first language, as browsers send it: en-GB,en;q=0.9."""
     if sys.platform == 'darwin':
@@ -109,25 +71,6 @@ def _language():
         import locale
         lang = (locale.getlocale()[0] or os.environ.get('LANG', '')).split('.')[0].replace('_', '-')
     return f'{lang},{lang.split("-")[0]};q=0.9' if '-' in lang else lang
-
-
-def browser_headers(name, family, version, system, lang):
-    """User agent, client hints and Accept-Language of this browser and version on this system
-    (system: the user agent's platform part). Runs inside the fetch script too."""
-    major = int(version.split('.')[0])
-    headers = {'Accept-Language': lang} if lang else {}
-    if family == 'safari':
-        headers['User-Agent'] = (f'Mozilla/5.0 ({system}) AppleWebKit/605.1.15 (KHTML, like Gecko) '
-                                 f'Version/{version} Safari/605.1.15')
-    elif family == 'firefox':
-        headers['User-Agent'] = f'Mozilla/5.0 ({system.replace("10_15_7", "10.15")}; rv:{major}.0) Gecko/20100101 Firefox/{major}.0'
-    else:
-        headers['User-Agent'] = (f'Mozilla/5.0 ({system}) AppleWebKit/537.36 (KHTML, like Gecko) '
-                                 f'Chrome/{major}.0.0.0 Safari/537.36' + (f' Edg/{major}.0.0.0' if name == 'edge' else ''))
-        brand = {'edge': 'Microsoft Edge', 'brave': 'Brave', 'chromium': None}.get(name, 'Google Chrome')
-        platform = 'macOS' if system.startswith('Mac') else 'Windows' if system.startswith('Win') else 'Linux'
-        headers.update({'sec-ch-ua': _sec_ch_ua(major, brand), 'sec-ch-ua-platform': f'"{platform}"'})
-    return headers
 
 
 @functools.cache
@@ -152,8 +95,6 @@ def browser_fetch(url, extra=None, browser=None, max_time=25):
     name, family, installed = browser or _browser()
     system = {'darwin': 'Macintosh; Intel Mac OS X 10_15_7', 'win32': 'Windows NT 10.0; Win64; x64'
               }.get(sys.platform, 'X11; Linux x86_64')
-    script = '\n'.join([_BROWSER_FETCH.split('\nprofiles = {}')[0], inspect.getsource(_sec_ch_ua),
-                        inspect.getsource(browser_headers), 'profiles = {}' + _BROWSER_FETCH.split('\nprofiles = {}')[1]])
     checked = os.path.expanduser(BROWSER_CHECKED)
     try:
         upgrade = time.time() - os.path.getmtime(checked) > BROWSER_UPDATE_DAYS * 86400
@@ -163,8 +104,8 @@ def browser_fetch(url, extra=None, browser=None, max_time=25):
     os.close(fd)
     try:
         r = subprocess.run(['uv', 'run', '--no-project', '--quiet', '--with', 'curl_cffi',
-                            *(['--upgrade-package', 'curl_cffi'] if upgrade else []), 'python', '-c',
-                            script, url, name, family, installed, system, _language(), json.dumps(extra or {}),
+                            *(['--upgrade-package', 'curl_cffi'] if upgrade else []), 'python',
+                            programs.helper('browser_fetch.py'), url, name, family, installed, system, _language(), json.dumps(extra or {}),
                             out, str(max_time)],
                            capture_output=True, text=True, timeout=max_time + (95 if upgrade else 35))
         answer = json.loads(r.stdout)

@@ -1,7 +1,7 @@
 """Books: structure, contents, index and metadata."""
 
 import json, os, re, shutil, subprocess, sys, tempfile, unicodedata
-from lib import jobs, llm, notes, paper_meta, pdf_files, vault
+from lib import llm, notes, paper_meta, pdf_files, programs, vault
 from lib.web import http
 
 
@@ -18,8 +18,8 @@ def book_structure(pdf_path):
     if not shutil.which('uv'):
         return None
     try:
-        r = subprocess.run(['uv', 'run', '--no-project', '--quiet', '--with', 'pymupdf', 'python', '-c',
-                            jobs._BOOK_OUTLINE, pdf_path], capture_output=True, text=True, timeout=300)
+        r = subprocess.run(['uv', 'run', '--no-project', '--quiet', '--with', 'pymupdf', 'python', 
+                            programs.helper('book_outline.py'), pdf_path], capture_output=True, text=True, timeout=300)
         info = json.loads(r.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
@@ -282,16 +282,7 @@ def book_contents_table(structure, md):
     return '\n'.join(rows)
 
 
-_ISBN13 = '''
-import sys, json, isbnlib
-out = []
-for raw in sys.argv[1:]:
-    c = isbnlib.canonical(raw)
-    c = isbnlib.to_isbn13(c) if isbnlib.is_isbn10(c) else c
-    if isbnlib.is_isbn13(c) and c not in [x[0] for x in out]:
-        out.append([c, isbnlib.mask(c) or c])
-print(json.dumps(out))
-'''
+# isbn13: helpers/isbn13.py
 
 
 def isbn13s(candidates):
@@ -302,7 +293,7 @@ def isbn13s(candidates):
         return []
     if shutil.which('uv'):
         try:
-            r = subprocess.run(['uv', 'run', '--no-project', '--quiet', '--with', 'isbnlib', 'python', '-c', _ISBN13,
+            r = subprocess.run(['uv', 'run', '--no-project', '--quiet', '--with', 'isbnlib', 'python',  programs.helper('isbn13.py'),
                                 *candidates], capture_output=True, text=True, timeout=120)
             return [tuple(x) for x in json.loads(r.stdout.strip().splitlines()[-1])]
         except (OSError, subprocess.SubprocessError, ValueError, IndexError):

@@ -4,7 +4,7 @@ import argparse, os, re, sys
 from datetime import datetime
 from lib.config import ENABLE_PAPER, ENABLE_PODCAST, ENABLE_YOUTUBE, KEEP_PDF
 from lib import jobs, paper_meta, paper_note, pdf_note, podcast, state, vault, yt
-from lib.web import archives, article, checks, ladder, links, page_images, saved
+from lib.web import archives, article, checks, ladder, links, page_images, saved, steps
 
 
 def parse_args(argv):
@@ -18,7 +18,7 @@ def parse_args(argv):
     # same order ('' = none for that link); see PER_LINK
     parser.add_argument('--filename', action='append', default=None, help='name of the note (without .md)')
     parser.add_argument('--method',   action='append', default=None,
-                        help='articles: one of ' + ', '.join(jobs.METHODS))
+                        help='articles: one of ' + ', '.join(steps.METHODS))
     _num = lambda unit: (lambda s: int(re.sub(rf'(?i){unit}$', '', s.strip())))
     parser.add_argument('--download', action='store_true',
                         help='YouTube: also save the video to vid/ and embed the local file')
