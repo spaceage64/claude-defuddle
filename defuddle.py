@@ -247,7 +247,10 @@ def curl(url, *options, max_time=15, text=False, follow=True, capture=True):
     """Run curl -s on url (following redirects unless follow=False) with extra curl options,
     stopped after max_time seconds. Returns the CompletedProcess: stdout as bytes, or str with text=True.
     --compressed decodes a gzip/deflate body (Wayback's id_ snapshots are served with
-    Content-Encoding: gzip) and only asks for encodings this curl can decode."""
+    Content-Encoding: gzip) and only asks for encodings this curl can decode. Without a user agent
+    in options it says it's defuddle: the Wayback Machine answers curl's own (curl/8.x) with a 429."""
+    if '-A' not in options and not any(re.match(r'user-agent:', o, re.I) for o in options):
+        options = ('-A', CRAWLER_AGENT, *options)
     return subprocess.run(['curl', '-sL' if follow else '-s', '--compressed', '--max-time', str(max_time), *options, url],
                           capture_output=capture, text=text, timeout=max_time + 5)
 
@@ -7928,6 +7931,20 @@ def resolve_wikilink_images(content, url):
 _ARCHIVE_HOST = re.compile(r'https?://(?:web\.archive\.org|arquivo\.pt|archive\.(?:is|ph|today|li|vn|md|fo))/')
 
 
+def _names_site(text, host, only=False):
+    """Whether text names the site at host: its domain's name in it (Wikipedia for
+    en.wikipedia.org) or its initials (Dictionary of Irish Biography for dib.ie). only: text is
+    nothing but that name."""
+    words = re.findall(r'[^\W_]+', text.lower())
+    name = re.sub(r'^www\d?\.', '', host.lower()).split('.')
+    while len(name) > 2 and name[-2] in ('co', 'com', 'org', 'net', 'ac', 'gov', 'edu'):   # bbc.co.uk
+        name.pop()
+    name = name[-2] if len(name) > 1 else name[0]
+    initials = ''.join(w[0] for w in words if w not in ('of', 'the', 'and', 'for', 'de', 'la'))
+    joined = ''.join(words)
+    return len(name) > 1 and (name in (joined, initials) if only else name in joined or name == initials)
+
+
 def parse_page(page, url, original=None):
     """A fetched page parsed like a live one, so only the real content is kept: page is its HTML
     (or plain text), url where it came from (its links and the parser's site rules go by it),
@@ -7951,6 +7968,9 @@ def parse_page(page, url, original=None):
         content = re.sub(r'\]\(https?://(?:web\.archive\.org|arquivo\.pt)/(?!web/|wayback/|noFrame/)', '](' + site, content)
     d['content'] = resolve_wikilink_images(content, original)
     d['wordCount'] = len(d['content'].split())
+    host = urlparse(original).netloc
+    if d.get('site') and _names_site(d.get('title', ''), host, only=True) and not _names_site(d['site'], host):
+        d['title'], d['site'] = d['site'], d['title']   # 'Boyle, Roger | Dictionary of Irish Biography', split the wrong way
     if not d.get('site') or 'archive' in d['site'].lower():
         d['site'] = re.sub(r'^www\.', '', urlparse(original).netloc)
     if re.match(r'https?://archive\.(?:is|ph|today|li|vn|md|fo)/', url):
@@ -8692,8 +8712,9 @@ _BLOCK_PAGES = [
     (re.compile(rb'Undeclared Automated Tool', re.I),
      'the site wants scripts to say who they are (set CONTACT_NAME and CONTACT_EMAIL)', False),
     (re.compile(rb'<title>\s*DDoS-Guard', re.I), "DDoS-Guard's browser check", True),
+    # The Wayback Machine's 429 page: its answer to curl's own user agent (curl/8.x), whatever the rate
     (re.compile(rb'flagged\s+it\s+as\s+suspected\s+abusive\s+bot\s+traffic', re.I),   # wayback_get keeps no status
-     "the Wayback Machine's rate limit", False),
+     "the Wayback Machine's bot block", False),
     (re.compile(rb'<title>\s*(?:Checking your browser|Preparing to download \.\.\.)|namedItem\("solution"\)', re.I),
      'a browser check', True),
     (re.compile(rb'<title>\s*(?:Verify you are (?:a )?human|Are you a robot|Human verification|Security check|'
@@ -8726,9 +8747,11 @@ def blocked(got):
 #   state: the state of the user's own tab on the link's site ('gone' without one)
 #   read: that tab scrolled and read like a loaded one, then closed; close: that tab closed
 # A page's state (_SAFARI_STATE_JS): 'loading', 'check' (one of _BLOCK_PAGES a person can pass) or
-# 'loaded' (what it is, Python decides: blocked(), usable()).
+# 'loaded' (what it is, Python decides: blocked(), usable()). Loaded means complete; a page that is still
+# loading something after 60 s (an ad, a tracker) but has its HTML (interactive) counts then too.
 _SAFARI_STATE_JS = """(function () {
-  if (!/^http/.test(location.protocol) || document.readyState != 'complete') return 'loading';
+  if (!/^http/.test(location.protocol) || document.readyState == 'loading' ||
+      (document.readyState != 'complete' && !window.defuddleLate)) return 'loading';
   var html = document.documentElement.outerHTML.slice(0, 30000);
   return CHECKS.some(function (c) { return new RegExp(c, 'i').test(html) }) ? 'check' : 'loaded';
 })()""".replace('CHECKS', json.dumps([p.pattern.decode() for p, _, person in _BLOCK_PAGES if person]))
@@ -8738,7 +8761,7 @@ on pageState(t)
 end pageState
 
 -- The state once loaded: 'loaded' at once, 'check' when it stays one for 15 s (Cloudflare's
--- automatic check passes by itself in a few), 'loading' after 60 s
+-- automatic check passes by itself in a few), 'loading' after 60 s (unless its HTML is there)
 on waitState(t)
 	set s to "loading"
 	set checks to 0
@@ -8753,6 +8776,12 @@ on waitState(t)
 		end if
 		delay 0.5
 	end repeat
+	if s is "loading" then
+		try
+			tell application "Safari" to do JavaScript "window.defuddleLate = true" in t
+			set s to pageState(t)
+		end try
+	end if
 	return s
 end waitState
 
@@ -10834,6 +10863,9 @@ def wayback_get(url, max_time=60):
                 body = gzip.decompress(body)
             except (OSError, EOFError):
                 continue
+        if why := next((why for sign, why, _ in _BLOCK_PAGES if sign.search(body[:30000])), None):
+            print(f'{why[0].upper()}{why[1:]}: {url}', file=sys.stderr)
+            return None
         if body.strip() and not re.search(rb'<title>[^<]*Temporarily Offline', body[:5000], re.I):
             return body
     print(f'The Wayback Machine stayed unavailable for {url}', file=sys.stderr)
