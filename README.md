@@ -63,6 +63,7 @@ Claude reads the clean version and asks whether to save it. Tell it a folder nam
 - `brew install uv pngquant jpegoptim` — smaller images and PDFs
 - `brew install uv` — mimics your browser (and Chrome) to load pages
 - `CONTACT_NAME` and `CONTACT_EMAIL` in `defuddle.py` (or your keys file) — for sites that only answer scripts that say who they are, like the SEC; Crossref and OpenAlex also answer faster with an email
+- `SAFARI_LOAD = True` in `defuddle.py` (macOS) — a link that every fetch refuses is loaded in a hidden Safari window and read from Safari's cache, while you keep working; turn on Safari > Develop > Allow JavaScript from Apple Events
 
 All other settings (images, PDFs, paywalls, AI provider) are explained at the top of `defuddle.py`, from basic to advanced.
 

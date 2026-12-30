@@ -166,6 +166,13 @@ FILENAME_WORDS = 3
 # version; or one of 'safari', 'chrome', 'edge', 'brave', 'firefox'.
 BROWSER = 'auto'
 
+# macOS: when every step is refused, load the link in a hidden Safari window
+# (scrolled through, so its images load too) and read it from Safari's cache,
+# while you keep working; also for a page's images that can't be got. Needs
+# Safari's Develop menu > Allow JavaScript from Apple Events. Off: the link
+# opens in your browser, for you to load or save it.
+SAFARI_LOAD = False
+
 # Your name and email address, for sites that ask scripts to say who they are
 # (the SEC only answers a user agent like 'Your Name you@example.com'); Crossref
 # and OpenAlex answer faster with the email. Leave '' to keep them in KEYS_FILE
@@ -7073,7 +7080,7 @@ def build_pdf(url, project, created, skip_doi=False):
             _set_pdf_name(local_path)
         else:
             print('Downloading PDF...', file=sys.stderr)
-            _set_pdf_name(fetch_pdf(url, pdf_path, 115, archives=True)[1])
+            _set_pdf_name(fetch_pdf(url, pdf_path, 115, archives=True, load=True)[1])
         if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) < 1024:
             print(f'Failed to download PDF or file too small.\n{refused_message(url)}', end='', file=sys.stderr)
             open_for_user(url)
@@ -7752,11 +7759,21 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
 
     with ThreadPoolExecutor(max(1, IMAGE_JOBS)) as ex:
         finals = list(ex.map(fetch, range(len(srcs)), srcs))
+    # The page in a hidden Safari window (now, or already for the page itself): its images from Safari's cache
+    if failed and source_url and (source_url in _SAFARI_LOADED or safari_load(source_url)):
+        cached = cache_wait(list(failed))
+        print(f'From Safari\'s cache: {len(cached)} of {len(failed)} images', file=sys.stderr, flush=True)
+        copies.update(cached)
+        for i, src in enumerate(srcs):
+            if src in copies and failed.pop(src, None):
+                finals[i] = fetch(i, src)
     if failed:
         reasons = ', '.join(f'{n}× {r}' for r, n in collections.Counter(failed.values()).most_common())
         note = os.path.join(docs_dir, f'{filename_base}.md')
         print(f'WARNING: {len(failed)} of {len(srcs)} images could not be got ({reasons}); they stay as links '
               f'to the website.' + ('' if sys.platform != 'darwin' else
+              ' They weren\'t in Safari\'s cache either, also not after loading the page in a hidden Safari '
+              'window.' if source_url in _SAFARI_LOADED else
               f' They aren\'t in Safari\'s cache either: open {source_url or "the page"} in Safari and scroll '
               f'through it so all its images load, then run: defuddle.py --retry-images {shlex.quote(note)}'), file=sys.stderr)
 
@@ -8683,30 +8700,122 @@ def blocked(got):
     return None if got['body'].strip() else 'an empty answer'
 
 
-def ladder(url, take, archives=True, max_time=25, only=None, headers=None, quiet=False):
+# SAFARI_LOAD: a tab in defuddle's hidden Safari window (made once per Safari session; its id is
+# argument 2, 0 = none yet) loads the link, scrolls to its end so lazy images load, waits for its
+# images, and closes. Returns the window's id.
+_SAFARI_LOAD_SCRIPT = '''
+on run argv
+	set u to item 1 of argv
+	set wid to (item 2 of argv) as integer
+	tell application "Safari"
+		if wid is 0 or not (exists window id wid) then
+			set wid to 0
+		else if visible of window id wid then
+			set wid to 0
+		end if
+		if wid is 0 then
+			make new document
+			set wid to id of front window
+			set visible of window id wid to false
+		end if
+		set t to make new tab at end of tabs of window id wid with properties {URL:u}
+		try
+			repeat 120 times
+				delay 0.5
+				if (do JavaScript "(/^http/.test(location.protocol) && document.readyState == 'complete' && !/^Just a moment/.test(document.title)) + ''" in t) is "true" then exit repeat
+			end repeat
+			repeat 100 times
+				if (do JavaScript "window.scrollBy(0, innerHeight * 0.8); (scrollY + innerHeight + 2 >= document.documentElement.scrollHeight) + ''" in t) is "true" then exit repeat
+				delay 0.4
+			end repeat
+			repeat 20 times
+				delay 0.5
+				if (do JavaScript "[].every.call(document.images, function (i) { return i.complete }) + ''" in t) is "true" then exit repeat
+			end repeat
+		on error e
+			close t
+			error e
+		end try
+		close t
+	end tell
+	return wid
+end run
+'''
+_SAFARI_WINDOW = os.path.join(tempfile.gettempdir(), 'defuddle-safari-window')   # its id, between runs
+_SAFARI_LOADED = set()
+
+
+def safari_load(url):
+    """SAFARI_LOAD (macOS): load url in a hidden Safari window, so that Safari's cache has it and
+    its images. One load at a time (a batch's links wait their turn). True when it loaded."""
+    if not (SAFARI_LOAD and sys.platform == 'darwin') or url in _SAFARI_LOADED:
+        return False
+    _SAFARI_LOADED.add(url)
+    import fcntl
+    print('Loading it in a hidden Safari window...', file=sys.stderr, flush=True)
+    with open(_SAFARI_WINDOW, 'a+') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        window = f.read().strip() or '0'
+        try:
+            r = subprocess.run(['osascript', '-', url, window], input=_SAFARI_LOAD_SCRIPT,
+                               capture_output=True, text=True, timeout=180)
+        except subprocess.TimeoutExpired:
+            print('Safari did not finish loading it in time.', file=sys.stderr)
+            return False
+        if r.returncode:
+            why = r.stderr.strip().split('error: ', 1)[-1]
+            print(f'Safari could not load it: {why}' + ('\nTurn on Safari > Develop > Allow JavaScript from '
+                  'Apple Events, or set SAFARI_LOAD = False.' if 'JavaScript' in why else ''), file=sys.stderr)
+            return False
+        f.seek(0)
+        f.truncate()
+        f.write(r.stdout.strip())
+    return True
+
+
+def cache_wait(urls, wait=15, settle=3):
+    """{url: bytes} of the urls in Safari's cache, waiting while Safari still writes them after a
+    load: until all are there, none came in for settle s (a site may forbid caching), or wait s."""
+    found, start = {}, time.time()
+    last = start
+    while True:
+        now = browser_cache(urls)
+        if len(now) > len(found):
+            found, last = now, time.time()
+        if len(found) == len(urls) or time.time() - last >= settle or time.time() - start >= wait:
+            return found
+        time.sleep(0.5)
+
+
+def ladder(url, take, archives=True, max_time=25, only=None, headers=None, quiet=False, load=False):
     """Each step in turn (only: just the steps named) until take(got) returns a result, which is
     returned; take returns None to go on. Answers that blocked() refuses never reach take; the
     reasons are kept in _REFUSED[url] (and printed unless quiet). archives and headers: see
-    ladder_steps. Returns None when no step gave a result."""
+    ladder_steps. load: when no step gave a result, load the link in a hidden Safari window
+    (SAFARI_LOAD) and try the cache step once more. Returns None when no step gave a result."""
     refused = _REFUSED.setdefault(url, [])
-    for name, get in ladder_steps(url, archives, headers):
-        if only and name not in only:
-            continue
+
+    def attempt(name, get):
         try:
             got = get(url, max_time)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):
             got = None
         if not got:
-            continue
+            return None
         got['via'], got['get'] = name, get
         if why := blocked(got):
             if not quiet:
                 print(f'{name}: {why}', file=sys.stderr, flush=True)
             refused.append(f'{name}: {why}')
-            continue
-        result = take(got)
-        if result is not None:
+            return None
+        return take(got)
+
+    for name, get in ladder_steps(url, archives, headers):
+        if not (only and name not in only) and (result := attempt(name, get)) is not None:
             return result
+    if load and (not only or 'cache' in only) and safari_load(url) and cache_wait([url]):
+        return attempt('cache', _cached)
     return None
 
 
@@ -8721,7 +8830,8 @@ def open_for_user(url):
     home, folder = os.path.expanduser('~'), downloads_dir()
     shown = '~' + folder[len(home):] if folder.startswith(home + os.sep) else folder
     print(f'Opened in your browser: {url}\n'
-          + (f'In Safari it is enough to let it load (scroll through it for its images): run defuddle again '
+          + ('A hidden Safari window didn\'t get it either. Save it there: ' if url in _SAFARI_LOADED else
+             f'In Safari it is enough to let it load (scroll through it for its images): run defuddle again '
              f'and it reads the page from Safari\'s cache. Otherwise save it there: ' if sys.platform == 'darwin'
              else 'Save it there: ')
           + f'with the defuddle browser extension, or save the page (or the PDF) to {shown}.\n'
@@ -8737,11 +8847,12 @@ def refused_message(url):
 _FETCHED_PDF = {}   # url → its Got, when the PDF came with the link's first fetch
 
 
-def fetch_pdf(url, path, max_time=60, archives=False):
-    """Download the PDF at url to path through the ladder (archives: also from the archives).
-    Returns (content type, file name the server gives it): the Content-Disposition name, else
+def fetch_pdf(url, path, max_time=60, archives=False, load=False):
+    """Download the PDF at url to path through the ladder (archives: also from the archives; load:
+    also from a hidden Safari window, see ladder). Returns (content type, file name the server gives it): the Content-Disposition name, else
     the last part of the final URL when it ends in .pdf; ('', '') when no step gave a PDF."""
-    got = _FETCHED_PDF.pop(url, None) or ladder(url, lambda g: g if is_pdf(g) else None, archives, max_time)
+    got = _FETCHED_PDF.pop(url, None) or ladder(url, lambda g: g if is_pdf(g) else None, archives, max_time,
+                                                 load=load)
     if not got:
         return '', ''
     with open(path, 'wb') as f:
@@ -10568,7 +10679,7 @@ def fetch_article(url, only=None):
         previews.append((_with_archive(candidate, got['archive_url']) if got['archive_url'] else candidate, method))
         return None
 
-    found = ladder(url, take, only=only)
+    found = ladder(url, take, only=only, load=True)
     if found:
         return found
 
