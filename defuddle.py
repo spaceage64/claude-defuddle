@@ -8,7 +8,7 @@ Usage:
         --url "<url>" --project "<project>" --created "YYYY-MM-DD"
 """
 
-import sys, json, re, argparse, bisect, subprocess, os, html, glob, shutil, shlex, tempfile, time, unicodedata, base64, difflib, gzip, random, plistlib, zipfile, inspect
+import sys, json, re, argparse, bisect, subprocess, os, html, glob, shutil, shlex, tempfile, time, unicodedata, base64, difflib, gzip, random, plistlib, zipfile, inspect, collections
 from urllib.parse import urlparse, urlunparse, quote, unquote, urljoin, urlencode
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
@@ -262,7 +262,7 @@ def frontmatter_url(*urls):
 
 # Frontmatter 'method' says where the content came from, not which internal fetch route was used
 _METHOD_LABELS = {'native': 'web', 'native-md': 'web', 'native-page': 'web', 'browser': 'web', 'chrome': 'web',
-                  'contact': 'web', 'google': 'web', 'saved': 'web',
+                  'contact': 'web', 'google': 'web', 'saved': 'web', 'cache': 'web',
                   'wayback': 'archive', 'archive-is': 'archive', 'common-crawl': 'archive', 'arquivo': 'archive'}
 
 
@@ -7606,20 +7606,89 @@ def _find_image(images_dict, src):
     return None
 
 
-def download_images(content, docs_dir, filename_base, images_dict=None, source_url=None):
+IMAGE_HEADERS = {'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8', 'Sec-Fetch-Dest': 'image',
+                 'Sec-Fetch-Mode': 'no-cors'}   # what a browser sends for an <img>
+
+# Safari's (WebKit's) disk cache: one record per resource, named by a hash of its key, under
+# Records/<partition>/Resource/. A record holds the key (type 'Resource', then the URL, each a string:
+# 4-byte length, 1 byte 8-bit flag, the characters), the response (URL, MIME type, 8-byte content
+# length, headers) and the body at its end; a larger body sits beside it in <record>-blob.
+SAFARI_CACHES = ['~/Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari/WebKitCache',
+                 '~/Library/Caches/com.apple.Safari/WebKitCache']
+
+
+def _webkit_string(d, i):
+    """(string, end) of the WebKit-encoded string at d[i], or (None, i)."""
+    n = int.from_bytes(d[i:i + 4], 'little')
+    if n == 0xFFFFFFFF or i + 5 + n > len(d):
+        return None, i
+    eight_bit = d[i + 4]
+    end = i + 5 + (n if eight_bit else 2 * n)
+    return d[i + 5:end].decode('latin-1' if eight_bit else 'utf-16-le', errors='replace'), end
+
+
+def _cache_key(url):
+    """url as the cache is searched by: without its scheme, www., trailing slash and fragment."""
+    p = urlparse(url)
+    return p.netloc.lower().removeprefix('www.'), p.path.rstrip('/'), p.query
+
+
+def browser_cache(urls):
+    """{url: bytes} of the urls that Safari has in its cache (macOS): a page the user just opened,
+    or its images, that the site refuses to scripts."""
+    want, found = {_cache_key(u): u for u in urls}, {}
+    records = [f for c in SAFARI_CACHES for f in glob.glob(os.path.join(os.path.expanduser(c), 'Version *',
+                                                                           'Records', '*', 'Resource', '*'))
+               if not f.endswith('-blob')]
+    for path in sorted(records, key=lambda f: os.path.getmtime(f) if os.path.exists(f) else 0):   # newest wins
+        try:
+            with open(path, 'rb') as f:
+                d = f.read()
+            i = d.find(b'Resource')
+            url, end = _webkit_string(d, i + len(b'Resource')) if i >= 0 else (None, 0)
+            if not url or _cache_key(url) not in want:
+                continue
+            asked = want[_cache_key(url)]
+            if os.path.exists(path + '-blob'):
+                with open(path + '-blob', 'rb') as f:
+                    found[asked] = f.read()
+                continue
+            # Inline body: the last <content length> bytes, after the response's URL and MIME type
+            j = d.find(url.encode('latin-1', errors='replace'), end)
+            _, j = _webkit_string(d, j - 5) if j >= 5 else (None, 0)
+            _, j = _webkit_string(d, j) if j else (None, 0)
+            size = int.from_bytes(d[j:j + 8], 'little', signed=True) if j else 0
+            if 0 < size < len(d):
+                found[asked] = d[-size:]
+        except OSError:
+            continue
+    return found
+
+
+def _local_copy(src, copies):
+    """The bytes of src in copies ({url: bytes}): by its URL, else by its file name when only one
+    copy has that name (a saved page's image may be named by a different, e.g. srcset, URL)."""
+    if src in copies:
+        return copies[src]
+    name = lambda u: unquote(urlparse(u).path.rsplit('/', 1)[-1])
+    same = [data for url, data in copies.items() if name(url) and name(url) == name(src)]
+    return same[0] if len(same) == 1 else None
+
+
+def download_images(content, docs_dir, filename_base, images_dict=None, source_url=None, copies=None,
+                    number_from=1):
     """Save all images referenced in content to img/[filename_base]-NNN.ext.
 
     Handles two source types:
-    - https:// URLs  → downloaded via curl
+    - https:// URLs  → a local copy (copies: the images of a saved page), else plain curl, else the
+      same ladder as pages (fetched like your browser, like Chrome, …, Safari's cache, then archived
+      copies of the image), with a browser's image headers and the page (source_url) as Referer
     - local filenames → decoded from base64 in images_dict (Datalab output)
 
     Each file is saved under a temporary name, then finalize_image() picks its real type,
-    format and extension and compresses it.
-
-    source_url: the original article URL, used as Referer on a retry when the
-    first download fails image validation (e.g. CDN hotlink protection).
-
-    Downloads run IMAGE_JOBS at a time. Returns updated content with rewritten img/ paths.
+    format and extension and compresses it. Images that can't be got keep their link, with a
+    WARNING. Downloads run IMAGE_JOBS at a time. Saved images are numbered from number_from.
+    Returns updated content with rewritten img/ paths.
     """
     # The source may contain escaped parentheses (\( \)) and be followed by a "title"
     pattern = re.compile(r'!\[(.*?)\]\(((?:\\.|[^)\\])+?)(?:\s+"[^"]*")?\)', re.DOTALL)
@@ -7635,29 +7704,33 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
         return content
     # Create img/ only once there is a real image to save
     os.makedirs(img_dir, exist_ok=True)
+    copies = copies or {}
+    headers = IMAGE_HEADERS | ({'Referer': source_url} if source_url else {})
+    failed = {}   # src → why it couldn't be got (what the site answered)
 
     def fetch(i, src):
         """Save one image under a temporary name; returns its final path, or None."""
         tmp_path = os.path.join(img_dir, f'.{filename_base}-{i}.download')
         final = None
         if src.startswith('http'):
-            # Download from URL
-            def _curl(extra_args=()):
-                r = curl(src, '-o', tmp_path, *extra_args, max_time=30)
-                return (r.returncode == 0 and os.path.exists(tmp_path)
-                        and os.path.getsize(tmp_path) > 0
-                        and _is_valid_image(tmp_path))
+            def _write(data):
+                with open(tmp_path, 'wb') as f:
+                    f.write(data)
+                return _is_valid_image(tmp_path) or None
 
             try:
-                ok = _curl()
-                if not ok and source_url:
-                    if os.path.exists(tmp_path):
-                        os.unlink(tmp_path)
-                    ok = _curl(['-H', f'Referer: {source_url}', '-A', BROWSER_UA])
+                local = _local_copy(src, copies)
+                ok = (local and _write(local)) or \
+                    (curl(src, '-o', tmp_path, max_time=30).returncode == 0 and os.path.exists(tmp_path)
+                     and _is_valid_image(tmp_path)) or \
+                    ladder(src, lambda got: _write(got['body']), IMAGE_ARCHIVE_STEPS, 30, headers=headers, quiet=True)
                 if ok:
                     final = finalize_image(tmp_path)
+                else:
+                    failed[src] = next(iter(_REFUSED.get(src) or []), ': not found or not an image').split(': ', 1)[1]
             except Exception:
                 final = None
+                failed[src] = 'error'
         elif images_dict:
             # Decode from base64 dict (Datalab or arXiv)
             # Exact path first, then file name, then name without extension (see _find_image)
@@ -7679,13 +7752,20 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
 
     with ThreadPoolExecutor(max(1, IMAGE_JOBS)) as ex:
         finals = list(ex.map(fetch, range(len(srcs)), srcs))
+    if failed:
+        reasons = ', '.join(f'{n}× {r}' for r, n in collections.Counter(failed.values()).most_common())
+        note = os.path.join(docs_dir, f'{filename_base}.md')
+        print(f'WARNING: {len(failed)} of {len(srcs)} images could not be got ({reasons}); they stay as links '
+              f'to the website.' + ('' if sys.platform != 'darwin' else
+              f' They aren\'t in Safari\'s cache either: open {source_url or "the page"} in Safari and scroll '
+              f'through it so all its images load, then run: defuddle.py --retry-images {shlex.quote(note)}'), file=sys.stderr)
 
     # Number the saved images in page order; failed ones keep their link and leave no gap
     seen = {}   # original src → local_name
     blank = {src for src, final in zip(srcs, finals) if final == 'blank'}
     for src, final in zip(srcs, finals):
         if final and final != 'blank':
-            seen[src] = f'{filename_base}-{len(seen) + 1:03d}{os.path.splitext(final)[1]}'
+            seen[src] = f'{filename_base}-{len(seen) + number_from:03d}{os.path.splitext(final)[1]}'
             os.replace(final, os.path.join(img_dir, seen[src]))
     content = pattern.sub(lambda m: '' if _src(m) in blank else
                           f'![{m.group(1)}](img/{seen[_src(m)]})' if _src(m) in seen else m.group(0), content)
@@ -8443,7 +8523,8 @@ def arquivo_snapshot(url):
 # Every page or PDF defuddle reads comes through ladder(), whatever the link points to: the live
 # link fetched like your browser, then like Chrome (Cloudflare checks a copied Safari harder), then
 # like Chrome with your contact as the user agent (sites that want scripts to say who they are),
-# then as Google's crawler, then from the archives. Each answer is checked the same way
+# then as Google's crawler, then the copy in Safari's cache (a page or image the user opened there;
+# macOS), then from the archives. Images take the same ladder, with archived copies of the file only. Each answer is checked the same way
 # (blocked()); what came back (a PDF, a page) decides what happens next, not the link's ending.
 # A Got is one answer: {'status', 'url' (after redirects), 'headers' (lower-case names), 'body'
 # (bytes), 'via' (the step), 'archive_url' (the snapshot, for archived copies)}.
@@ -8495,11 +8576,11 @@ def contact_agent():
     return ' '.join(x for x in (CONTACT_NAME, CONTACT_EMAIL) if x) if CONTACT_EMAIL else ''
 
 
-def _live(browser=None, agent=''):
-    """A live step: a browser's fingerprint (None: yours), the bpc rule's headers, and agent as
-    the user agent when given; plain curl when uv is missing."""
+def _live(browser=None, agent='', headers=None):
+    """A live step: a browser's fingerprint (None: yours), the bpc rule's headers, extra headers,
+    and agent as the user agent when given; plain curl when uv is missing."""
     def get(url, max_time):
-        extra = bpc_headers(bpc_rule(url)) | ({'User-Agent': agent} if agent else {})
+        extra = bpc_headers(bpc_rule(url)) | (headers or {}) | ({'User-Agent': agent} if agent else {})
         if shutil.which('uv'):
             return browser_fetch(url, extra, browser, max_time)
         return curl_get(url, {'User-Agent': BROWSER_UA} | extra, max_time)
@@ -8523,6 +8604,12 @@ def _snapshot(find, raw=True):
     return get
 
 
+def _cached(url, max_time):
+    """The cache step: the copy in Safari's cache of a link the user opened there."""
+    body = browser_cache([url]).get(url)
+    return _got(200, url, {}, body) if body else None
+
+
 def _common_crawl(url, max_time):
     found = common_crawl_page(url)
     return _got(200, url, {'content-type': found[0]}, found[1]) if found else None
@@ -8538,18 +8625,26 @@ ARCHIVE_STEPS = [
     ('arquivo',      _snapshot(arquivo_snapshot)),
     ('common-crawl', _common_crawl),
 ]
-STEPS = ['browser', 'chrome', 'contact', 'google', 'wayback', 'archive-is', 'arquivo', 'common-crawl']
+# Images: only copies of the file itself that already exist (archive.is keeps pages, not files, and a
+# fresh capture per image would take minutes)
+IMAGE_ARCHIVE_STEPS = [ARCHIVE_STEPS[0]] + [s for s in ARCHIVE_STEPS if s[0] in ('arquivo', 'common-crawl')]
+STEPS = ['browser', 'chrome', 'contact', 'google', 'cache', 'wayback', 'archive-is', 'arquivo', 'common-crawl']
 
 
-def ladder_steps(url, archives=True):
-    """The steps for url, in order: (name, get), where get(url, max_time) gives a Got or None."""
-    steps = [('browser', _live())]
+def ladder_steps(url, archives=True, headers=None):
+    """The steps for url, in order: (name, get), where get(url, max_time) gives a Got or None.
+    archives: True for ARCHIVE_STEPS, or a list of archive steps; headers: sent by the live steps."""
+    steps = [('browser', _live(headers=headers))]
     if _browser()[1] != 'chrome' and shutil.which('uv'):
-        steps.append(('chrome', _live(CHROME)))
+        steps.append(('chrome', _live(CHROME, headers=headers)))
     if contact_agent():
-        steps.append(('contact', _live(CHROME, contact_agent())))
-    steps.append(('google', lambda u, t: curl_get(u, {'User-Agent': GOOGLEBOT_UA}, t)))
-    if archives:
+        steps.append(('contact', _live(CHROME, contact_agent(), headers)))
+    steps.append(('google', lambda u, t: curl_get(u, (headers or {}) | {'User-Agent': GOOGLEBOT_UA}, t)))
+    if sys.platform == 'darwin':   # what the user opened in Safari: refused live, but newer than an archive
+        steps.append(('cache', _cached))
+    if isinstance(archives, list):
+        steps += archives
+    elif archives:
         steps += ARCHIVE_STEPS
         if bpc_rule(url).get('archive_is'):   # sites whose bpc rule reads them from archive.is: right after your browser
             steps = steps[:1] + [s for s in ARCHIVE_STEPS if s[0] == 'archive-is'] + \
@@ -8584,12 +8679,13 @@ def blocked(got):
     return None if got['body'].strip() else 'an empty answer'
 
 
-def ladder(url, take, archives=True, max_time=25, only=None):
+def ladder(url, take, archives=True, max_time=25, only=None, headers=None, quiet=False):
     """Each step in turn (only: just the steps named) until take(got) returns a result, which is
     returned; take returns None to go on. Answers that blocked() refuses never reach take; the
-    reasons are kept in _REFUSED[url]. Returns None when no step gave a result."""
+    reasons are kept in _REFUSED[url] (and printed unless quiet). archives and headers: see
+    ladder_steps. Returns None when no step gave a result."""
     refused = _REFUSED.setdefault(url, [])
-    for name, get in ladder_steps(url, archives):
+    for name, get in ladder_steps(url, archives, headers):
         if only and name not in only:
             continue
         try:
@@ -8600,7 +8696,8 @@ def ladder(url, take, archives=True, max_time=25, only=None):
             continue
         got['via'], got['get'] = name, get
         if why := blocked(got):
-            print(f'{name}: {why}', file=sys.stderr, flush=True)
+            if not quiet:
+                print(f'{name}: {why}', file=sys.stderr, flush=True)
             refused.append(f'{name}: {why}')
             continue
         result = take(got)
@@ -8620,7 +8717,10 @@ def open_for_user(url):
     home, folder = os.path.expanduser('~'), downloads_dir()
     shown = '~' + folder[len(home):] if folder.startswith(home + os.sep) else folder
     print(f'Opened in your browser: {url}\n'
-          f'Save it there: with the defuddle browser extension, or save the page (or the PDF) to {shown}.\n'
+          + (f'In Safari it is enough to let it load (scroll through it for its images): run defuddle again '
+             f'and it reads the page from Safari\'s cache. Otherwise save it there: ' if sys.platform == 'darwin'
+             else 'Save it there: ')
+          + f'with the defuddle browser extension, or save the page (or the PDF) to {shown}.\n'
           f'A saved file is read with: defuddle.py <file> --source {shlex.quote(url)}', file=sys.stderr)
 
 
@@ -8697,7 +8797,7 @@ def invert_kind(path):
     background = (alpha < 32) | (rgb.min(axis=2) > 230)            # transparent or white
     ring = max(1, round(min(h, w) * 0.03))
     edge = np.ones((h, w), bool); edge[ring:-ring, ring:-ring] = False
-    if background[edge].mean() < 0.9 or background.mean() < 0.5:
+    if background[edge].mean() < 0.75 or background.mean() < 0.5:   # 0.75: a diagram may touch its edges
         return None                                                  # no white or clear margin and background
     ink = rgb[~background]
     if not len(ink):
@@ -8715,13 +8815,6 @@ def box(a, r=3):
 gray_on, color_on, invert_on, invert_colour = (a == '1' for a in sys.argv[1:5])
 out, inverted = {}, []
 for path in sys.argv[5:]:
-    if invert_on:
-        try:
-            kind = invert_kind(path)
-            if kind == 'ink' or kind == 'colour' and invert_colour:
-                inverted.append(path)
-        except Exception:
-            pass
     if not (gray_on or color_on) or path.lower().endswith('.svg'):
         continue
     try:
@@ -8782,7 +8875,16 @@ for path in sys.argv[5:]:
         out[path] = final
     except Exception:
         continue
-print(json.dumps({'changed': out, 'invert': [out.get(p, p) for p in inverted]}))
+# Judged on the final image: a download's antialiasing or JPEG noise can look like shading, until
+# the figure is reduced to its few greys or colours
+for path in (out.get(p, p) for p in sys.argv[5:]) if invert_on else ():
+    try:
+        kind = invert_kind(path)
+        if kind == 'ink' or kind == 'colour' and invert_colour:
+            inverted.append(path)
+    except Exception:
+        pass
+print(json.dumps({'changed': out, 'invert': inverted}))
 '''
 
 def optimize_figures(paths, gray=True, color=True, invert=False, invert_colour=False):
@@ -8791,7 +8893,7 @@ def optimize_figures(paths, gray=True, color=True, invert=False, invert_colour=F
     covers at least 65% of the image) with 16 colours, or 64. Photos and transparent images are left
     alone, and so is an image whose PNG would be more than twice its size. With invert, also which
     images show well with Obsidian's #invert in dark mode: black ink on white or transparent (at least
-    90% of the border and half the image white or clear, at most 15% coloured ink, at most 48 flat
+    75% of the border and half the image white or clear, at most 15% coloured ink, at most 48 flat
     colours), and with invert_colour flat-colour charts too. One uv run for all paths (Pillow + numpy,
     resvg for SVGs, in isolation). Returns ({old path: new path} for the images that changed, [the
     final paths to invert])."""
@@ -9882,15 +9984,17 @@ def free_filename(save_dir, filename, note, source_url=None):
     return name
 
 
-def save_note(note, args, subdir, filename, images_dict=None, source_url=None, finish=None):
-    """Write a note to {vault}/[category/][project/]{subdir}/{filename}.md, with its images in img/.
+def save_note(note, args, subdir, filename, images_dict=None, source_url=None, finish=None, copies=None):
+    """Write a note to {vault}/[category/][project/]{subdir}/{filename}.md, with its images in img/
+    (copies: see download_images).
     finish(note, save_dir, filename) can change the note just before it is written. Returns the
     folder and the filename used (free_filename may add -2 so another note isn't overwritten)."""
     save_dir = get_save_dir(get_vault_path(), args.category, args.project, subdir)
     os.makedirs(save_dir, exist_ok=True)
     filename = free_filename(save_dir, filename, note, source_url)
     if ENABLE_IMAGES:
-        note = download_images(note, save_dir, filename, images_dict=images_dict, source_url=source_url)
+        note = download_images(note, save_dir, filename, images_dict=images_dict, source_url=source_url,
+                               copies=copies)
     if finish:
         note = finish(note, save_dir, filename)
     note = label_lists(drop_empty_quotes(fix_reference_list(_dedup_note_tags(markdown_for_html(note)))))
@@ -9953,6 +10057,9 @@ def parse_args(argv):
     parser.add_argument('--source', action='append', default=None, metavar='URL',
                         help='saved pages and PDFs: the link the file was saved from, for the note '
                              '(saved pages: else the address the file names, if any)')
+    parser.add_argument('--retry-images', action='store_true',
+                        help='the links are saved notes: get the images they still link to on the web again '
+                             '(open the page in Safari first, so they come from its cache)')
     parser.add_argument('--keep-pdf', action=argparse.BooleanOptionalAction, default=None,
                         help='papers and PDFs: also save the original PDF next to the note, with the same name '
                              '(default: KEEP_PDF)')
@@ -10502,22 +10609,65 @@ def read_saved_page(path):
     return page, url if url.startswith(('http://', 'https://')) and '//localhost' not in url else ''
 
 
+def saved_page_files(path, page, base):
+    """{url: bytes} of the files a saved page holds besides its HTML: a .webarchive's subresources,
+    or the files of a page saved with them (Chrome's 'Webpage, Complete': <name>_files/), each
+    under the URL the page's own links resolve to from base."""
+    if path.lower().endswith('.webarchive'):
+        with open(path, 'rb') as f:
+            archive = plistlib.load(f)
+        return {r['WebResourceURL']: r.get('WebResourceData', b'') for r in archive.get('WebSubresources', [])
+                if r.get('WebResourceURL')}
+    files, folder = {}, os.path.dirname(path)
+    for refs in re.findall(r'(?:src|href|srcset)=["\']([^"\']+)["\']', page, re.I):
+        for ref in (part.strip().split(' ')[0] for part in html.unescape(refs).split(',')):
+            local = os.path.normpath(os.path.join(folder, unquote(ref.split('?')[0].split('#')[0])))
+            if ref and not re.match(r'[a-z][\w+.-]*:', ref, re.I) and os.path.isfile(local):
+                with open(local, 'rb') as f:
+                    files[urljoin(base, ref)] = f.read()
+    return files
+
+
 def save_saved_page(path, args):
     """A page the user saved in their browser → docs/, as if read from its link (--source, else the
-    address in the file)."""
+    address in the file), with the images it holds."""
     page, found = read_saved_page(path)
     url = args.source or found
     if not url:
         print('The saved page names no address: pass its link with --source <url>.', file=sys.stderr)
-    d = parse_page(page, url or 'file://' + quote(path))
+    base = url or 'file://' + quote(path)
+    d = parse_page(page, base)
     if not usable(d):
         print(f'No usable text in {path}', file=sys.stderr)
         return
-    save_web(url or path, args, d, 'saved')
+    save_web(url or path, args, d, 'saved', copies=saved_page_files(path, page, base))
 
 
-def save_web(url, args, d, used_method):
-    """Web pages and YouTube videos → docs/ or transcripts/."""
+def retry_images(path):
+    """--retry-images: get the images a saved note still links to on the web once more (after the
+    user opened the page in Safari, from its cache), into its img/ after the ones it has."""
+    path = os.path.abspath(os.path.expanduser(path))
+    with open(path, encoding='utf-8') as f:
+        note = f.read()
+    m = re.search(r'^url:\n((?:  - [^\n]+\n)+)', note[:4000], re.M)
+    urls = [u.strip('"') for u in re.findall(r'  - (.+)', m.group(1))] if m else []
+    url = next((u for u in urls if not _ARCHIVE_HOST.match(u)), urls[0] if urls else None)
+    folder, base = os.path.split(path)
+    base = os.path.splitext(base)[0]
+    numbers = [int(n) for n in re.findall(rf'^{re.escape(base)}-(\d+)\.', '\n'.join(
+        os.listdir(os.path.join(folder, 'img')) if os.path.isdir(os.path.join(folder, 'img')) else []), re.M)]
+    online = lambda text: len(set(re.findall(r'!\[[^\]]*\]\((https?://[^)\s]+)', text)))
+    before = online(note)
+    note = download_images(note, folder, base, source_url=url, number_from=max(numbers, default=0) + 1)
+    if online(note) < before:
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(note)
+    print(f'Saved {before - online(note)} of {before} images that were still online, in {os.path.join(folder, "img")}')
+
+
+def save_web(url, args, d, used_method, copies=None):
+    """Web pages and YouTube videos → docs/ or transcripts/. copies: {url: bytes} of the page's
+    images that are already here (a saved page's)."""
     youtube = ENABLE_YOUTUBE and is_youtube(url)
     if read_only(args):
         if args.download:
@@ -10552,12 +10702,17 @@ def save_web(url, args, d, used_method):
         # Swap the YouTube embed for the local file; the URL stays in the frontmatter
         return re.sub(r'^!\[\]\(https://youtu\.be/[^)]+\)$', f'![]({local})', note, count=1, flags=re.M)
 
-    save_note(note, args, 'transcripts' if is_youtube(url) else 'docs', filename, source_url=url, finish=finish)
+    save_note(note, args, 'transcripts' if is_youtube(url) else 'docs', filename, source_url=url, finish=finish,
+              copies=copies)
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = parse_args(argv)
+    if args.retry_images:
+        for path in args.urls:
+            retry_images(path)
+        return
     if args.project and not args.category:   # an existing project folder saves under its category
         args.category = project_category(args.project)
     if len(args.urls) > 1:
