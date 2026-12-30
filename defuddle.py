@@ -173,6 +173,13 @@ BROWSER = 'auto'
 # opens in your browser, for you to load or save it.
 SAFARI_LOAD = False
 
+# A link that opens in your browser for you: seconds defuddle waits (0 = no
+# limit) until you let it load there (Safari: read from its cache) or save it
+# to your downloads folder, then it goes on by itself. Closing the tab (Safari,
+# Chrome, Edge, Brave) tells it the page didn't load for you either: it stops
+# waiting and goes on without it.
+BROWSER_WAIT = 600
+
 # Your name and email address, for sites that ask scripts to say who they are
 # (the SEC only answers a user agent like 'Your Name you@example.com'); Crossref
 # and OpenAlex answer faster with the email. Leave '' to keep them in KEYS_FILE
@@ -269,7 +276,7 @@ def frontmatter_url(*urls):
 
 # Frontmatter 'method' says where the content came from, not which internal fetch route was used
 _METHOD_LABELS = {'native': 'web', 'native-md': 'web', 'native-page': 'web', 'browser': 'web', 'chrome': 'web',
-                  'contact': 'web', 'google': 'web', 'saved': 'web', 'cache': 'web',
+                  'contact': 'web', 'google': 'web', 'saved': 'web', 'cache': 'web', 'safari': 'web',
                   'wayback': 'archive', 'archive-is': 'archive', 'common-crawl': 'archive', 'arquivo': 'archive'}
 
 
@@ -8671,17 +8678,23 @@ def ladder_steps(url, archives=True, headers=None):
     return steps
 
 
-# Pages a site sends instead of the link: a browser check, or a refusal that names what it wants
+# Pages a site sends instead of the link: a browser check, or a refusal that names what it wants.
+# (pattern in the page's HTML, why, whether a person can pass it in their browser). blocked() uses
+# them for every answer, and Safari (_SAFARI_STATE_JS) to tell a check from a page; the patterns are
+# also JavaScript regular expressions. Error pages: _ERROR_TITLE; short refusals: _BLOCKED_PAGE.
 _BLOCK_PAGES = [
     (re.compile(rb'<title>\s*(?:Just a moment\.\.\.|Attention Required! \| Cloudflare)|window\._cf_chl_opt', re.I),
-     "Cloudflare's browser check"),
+     "Cloudflare's browser check", True),
     (re.compile(rb'Undeclared Automated Tool', re.I),
-     'the site wants scripts to say who they are (set CONTACT_NAME and CONTACT_EMAIL)'),
-    (re.compile(rb'<title>\s*DDoS-Guard', re.I), "DDoS-Guard's browser check"),
+     'the site wants scripts to say who they are (set CONTACT_NAME and CONTACT_EMAIL)', False),
+    (re.compile(rb'<title>\s*DDoS-Guard', re.I), "DDoS-Guard's browser check", True),
     (re.compile(rb'flagged\s+it\s+as\s+suspected\s+abusive\s+bot\s+traffic', re.I),   # wayback_get keeps no status
-     "the Wayback Machine's rate limit"),
+     "the Wayback Machine's rate limit", False),
     (re.compile(rb'<title>\s*(?:Checking your browser|Preparing to download \.\.\.)|namedItem\("solution"\)', re.I),
-     'a browser check'),
+     'a browser check', True),
+    (re.compile(rb'<title>\s*(?:Verify you are (?:a )?human|Are you a robot|Human verification|Security check|'
+                rb'[^<]{0,40}captcha)|id="px-captcha"|captcha-delivery\.com', re.I),
+     'a human check (captcha)', True),
 ]
 
 _REFUSED = {}   # url → why each step failed ('chrome: Cloudflare's browser check'), for the report
@@ -8692,7 +8705,7 @@ def blocked(got):
     if got['headers'].get('cf-mitigated') == 'challenge':
         return "Cloudflare's browser check"
     if not is_pdf(got):
-        for sign, why in _BLOCK_PAGES:
+        for sign, why, _ in _BLOCK_PAGES:
             if sign.search(got['body'][:30000]):
                 return why
     if got['status'] >= 400:
@@ -8700,78 +8713,239 @@ def blocked(got):
     return None if got['body'].strip() else 'an empty answer'
 
 
-# SAFARI_LOAD: a tab in defuddle's hidden Safari window (made once per Safari session; its id is
-# argument 2, 0 = none yet) loads the link, scrolls to its end so lazy images load, waits for its
-# images, and closes. Returns the window's id.
-_SAFARI_LOAD_SCRIPT = '''
-on run argv
-	set u to item 1 of argv
-	set wid to (item 2 of argv) as integer
-	tell application "Safari"
-		if wid is 0 or not (exists window id wid) then
-			set wid to 0
-		else if visible of window id wid then
-			set wid to 0
-		end if
-		if wid is 0 then
-			make new document
-			set wid to id of front window
-			set visible of window id wid to false
-		end if
-		set t to make new tab at end of tabs of window id wid with properties {URL:u}
+# SAFARI_LOAD: Safari, driven by AppleScript (osascript -, then: mode, url, its site, more). Modes:
+#   load <window> <referrer> <link as JSON>: a tab in defuddle's hidden window (made once per Safari
+#     session; 0 = none yet) loads the link, coming from the referrer page when there is one (a bpc
+#     rule's: Safari then sends it as a real visitor's browser would); a loaded page is scrolled to its end (lazy images load) and its images waited
+#     for; the page is read as shown and the tab closes. Prints the window's id, the page's state,
+#     its address and the page.
+#   state: the state of the user's own tab on the link's site ('gone' without one)
+#   read: that tab scrolled and read like a loaded one, then closed; close: that tab closed
+# A page's state (_SAFARI_STATE_JS): 'loading', 'check' (one of _BLOCK_PAGES a person can pass) or
+# 'loaded' (what it is, Python decides: blocked(), usable()).
+_SAFARI_STATE_JS = """(function () {
+  if (!/^http/.test(location.protocol) || document.readyState != 'complete') return 'loading';
+  var html = document.documentElement.outerHTML.slice(0, 30000);
+  return CHECKS.some(function (c) { return new RegExp(c, 'i').test(html) }) ? 'check' : 'loaded';
+})()""".replace('CHECKS', json.dumps([p.pattern.decode() for p, _, person in _BLOCK_PAGES if person]))
+_SAFARI_SCRIPT = r"""
+on pageState(t)
+	tell application "Safari" to return do JavaScript "STATE_JS" in t
+end pageState
+
+-- The state once loaded: 'loaded' at once, 'check' when it stays one for 15 s (Cloudflare's
+-- automatic check passes by itself in a few), 'loading' after 60 s
+on waitState(t)
+	set s to "loading"
+	set checks to 0
+	repeat 120 times
 		try
-			repeat 120 times
-				delay 0.5
-				if (do JavaScript "(/^http/.test(location.protocol) && document.readyState == 'complete' && !/^Just a moment/.test(document.title)) + ''" in t) is "true" then exit repeat
-			end repeat
-			repeat 100 times
-				if (do JavaScript "window.scrollBy(0, innerHeight * 0.8); (scrollY + innerHeight + 2 >= document.documentElement.scrollHeight) + ''" in t) is "true" then exit repeat
-				delay 0.4
-			end repeat
-			repeat 20 times
-				delay 0.5
-				if (do JavaScript "[].every.call(document.images, function (i) { return i.complete }) + ''" in t) is "true" then exit repeat
-			end repeat
+			set s to pageState(t)
+		end try
+		if s is "loaded" then exit repeat
+		if s is "check" then
+			set checks to checks + 1
+			if checks ≥ 30 then exit repeat
+		end if
+		delay 0.5
+	end repeat
+	return s
+end waitState
+
+on readTab(t)
+	tell application "Safari"
+		repeat 100 times
+			if (do JavaScript "window.scrollBy(0, innerHeight * 0.8); (scrollY + innerHeight + 2 >= document.documentElement.scrollHeight) + ''" in t) is "true" then exit repeat
+			delay 0.4
+		end repeat
+		repeat 20 times
+			delay 0.5
+			if (do JavaScript "[].every.call(document.images, function (i) { return i.complete }) + ''" in t) is "true" then exit repeat
+		end repeat
+		return do JavaScript "document.documentElement.outerHTML" in t
+	end tell
+end readTab
+
+-- The user's newest tab on the site, or missing value (a hidden window's tabs aren't listed)
+on findTab(site)
+	set found to missing value
+	tell application "Safari"
+		repeat with w in windows
+			try
+				repeat with t in tabs of w
+					try
+						if (URL of t) contains site then set found to contents of t
+					end try
+				end repeat
+			end try
+		end repeat
+	end tell
+	return found
+end findTab
+
+on run argv
+	set {mode, u, site} to {item 1 of argv, item 2 of argv, item 3 of argv}
+	if mode is "load" then
+		set wid to (item 4 of argv) as integer
+		tell application "Safari"
+			if wid is 0 or not (exists window id wid) then
+				set wid to 0
+			else if visible of window id wid then
+				set wid to 0
+			end if
+			if wid is 0 then
+				make new document
+				set wid to id of front window
+				set visible of window id wid to false
+			end if
+			set refURL to item 5 of argv
+			if refURL is "" then set refURL to u
+			set t to make new tab at end of tabs of window id wid with properties {URL:refURL}
+		end tell
+		try
+			if refURL is not u then
+				waitState(t)
+				tell application "Safari" to do JavaScript "location.href = " & (item 6 of argv) in t
+				repeat 40 times
+					delay 0.5
+					try
+						tell application "Safari" to set here to do JavaScript "location.hostname" in t
+						if here contains site then exit repeat
+					end try
+				end repeat
+			end if
+			set s to waitState(t)
+			if s is "loaded" then
+				set page to readTab(t)
+			else
+				set page to ""
+				try
+					tell application "Safari" to set page to do JavaScript "document.documentElement.outerHTML" in t
+				end try
+			end if
+			tell application "Safari"
+				set here to URL of t
+				close t
+			end tell
 		on error e
-			close t
+			tell application "Safari" to close t
 			error e
 		end try
-		close t
-	end tell
-	return wid
+		return (wid as text) & linefeed & s & linefeed & here & linefeed & page
+	end if
+	set t to findTab(site)
+	if t is missing value then return "gone"
+	if mode is "state" then
+		try
+			return pageState(t)
+		on error
+			return "loading"
+		end try
+	end if
+	if mode is "read" then
+		set page to readTab(t)
+		tell application "Safari"
+			set here to URL of t
+			close t
+		end tell
+		return "loaded" & linefeed & here & linefeed & page
+	end if
+	tell application "Safari" to close t
+	return "closed"
 end run
-'''
+""".replace('STATE_JS', _SAFARI_STATE_JS.replace('\\', '\\\\').replace('"', '\\"').replace('\n', ' '))
 _SAFARI_WINDOW = os.path.join(tempfile.gettempdir(), 'defuddle-safari-window')   # its id, between runs
 _SAFARI_LOADED = set()
+_SAFARI_PAGES = {}   # url → what the hidden window got for it ({'state', 'url', 'html'})
 
 
-def safari_load(url):
-    """SAFARI_LOAD (macOS): load url in a hidden Safari window, so that Safari's cache has it and
-    its images. One load at a time (a batch's links wait their turn). True when it loaded."""
-    if not (SAFARI_LOAD and sys.platform == 'darwin') or url in _SAFARI_LOADED:
-        return False
+def _safari(mode, url, *more, timeout=60):
+    """Run _SAFARI_SCRIPT in mode on url: its output, or None (printing why) when it fails."""
+    site = urlparse(url).netloc.lower().removeprefix('www.')
+    try:
+        r = subprocess.run(['osascript', '-', mode, url, site, *more], input=_SAFARI_SCRIPT,
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print('Safari did not finish in time.', file=sys.stderr)
+        return None
+    if r.returncode:
+        why = r.stderr.strip().split('error: ', 1)[-1]
+        print(f'Safari could not load it: {why}' + ('\nTurn on Safari > Develop > Allow JavaScript from '
+              'Apple Events, or set SAFARI_LOAD = False.' if 'JavaScript' in why else ''), file=sys.stderr)
+        return None
+    return r.stdout.removesuffix('\n')
+
+
+def _safari_page(out, state=None):
+    """{'state', 'url', 'html'} from a load's or read's output (lines: state, address, page)."""
+    s, here, page = (out.split('\n', 2) + ['', ''])[:3]
+    return {'state': state or s, 'url': here or '', 'html': page}
+
+
+def safari_load(url, again=False):
+    """SAFARI_LOAD (macOS): load url in a hidden Safari window (see _SAFARI_SCRIPT), once per run
+    (again: once more), so that Safari's cache has it and its images. One load at a time (a batch's
+    links wait their turn). {'state', 'url', 'html'} (html: the page as shown, for 'ok'), or None."""
+    if not (SAFARI_LOAD and sys.platform == 'darwin') or (url in _SAFARI_LOADED and not again):
+        return None
     _SAFARI_LOADED.add(url)
     import fcntl
-    print('Loading it in a hidden Safari window...', file=sys.stderr, flush=True)
+    referrer = bpc_headers(bpc_rule(url)).get('Referer', '')
+    print('Loading it in a hidden Safari window' + (f', coming from {urlparse(referrer).netloc}' if referrer else '')
+          + '...', file=sys.stderr, flush=True)
     with open(_SAFARI_WINDOW, 'a+') as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         f.seek(0)
-        window = f.read().strip() or '0'
-        try:
-            r = subprocess.run(['osascript', '-', url, window], input=_SAFARI_LOAD_SCRIPT,
-                               capture_output=True, text=True, timeout=180)
-        except subprocess.TimeoutExpired:
-            print('Safari did not finish loading it in time.', file=sys.stderr)
-            return False
-        if r.returncode:
-            why = r.stderr.strip().split('error: ', 1)[-1]
-            print(f'Safari could not load it: {why}' + ('\nTurn on Safari > Develop > Allow JavaScript from '
-                  'Apple Events, or set SAFARI_LOAD = False.' if 'JavaScript' in why else ''), file=sys.stderr)
-            return False
+        out = _safari('load', url, f.read().strip() or '0', referrer, json.dumps(url), timeout=180)
+        if out is None:
+            return None
+        window, _, out = out.partition('\n')
         f.seek(0)
         f.truncate()
-        f.write(r.stdout.strip())
-    return True
+        f.write(window)
+    page = _SAFARI_PAGES[url] = _safari_page(out)
+    return page
+
+
+def safari_problem(url):
+    """Why the page the hidden window got for url isn't the content, for the report: one of
+    _BLOCK_PAGES, else its title (e.g. "403 Forbidden"), else 'an empty page'."""
+    page = _SAFARI_PAGES.get(url) or {}
+    shown = page.get('html') or ''
+    title = re.search(r'<title[^>]*>\s*([^<]{1,100}?)\s*</title>', shown, re.I)
+    return blocked(_got(200, url, {}, shown.encode())) or (f'"{html.unescape(title.group(1))}"' if title else
+                                                         'an empty page')
+
+
+def safari_check(url):
+    """The hidden window showed a human check: open url in a Safari tab for the user and wait
+    (BROWSER_WAIT s, 0: no limit) until they pass it, then read it: in the hidden window again
+    (the pass is a cookie it shares) and close their tab, else from their tab. The page
+    ({'state', 'url', 'html'}), or None when they close the tab or the time is up."""
+    print('Safari shows a human check (a captcha, a login): opened it in Safari for you. Pass it and defuddle '
+          'goes on by itself; closing the tab skips it.', file=sys.stderr, flush=True)
+    _release_slot()   # no converting while waiting for the user
+    subprocess.run(['open', '-a', 'Safari', url], capture_output=True)
+    start, seen = time.time(), False
+    while not BROWSER_WAIT or time.time() < start + BROWSER_WAIT:
+        time.sleep(2)
+        state = _safari('state', url, timeout=30)
+        if state == 'gone':
+            if seen or time.time() > start + 30:
+                print('Its tab was closed: going on without it.', file=sys.stderr, flush=True)
+                return None
+            continue
+        seen = seen or state is not None
+        if state == 'loaded':
+            print('Passed: reading it...', file=sys.stderr, flush=True)
+            page = safari_load(url, again=True)
+            if page and page['state'] != 'check':
+                _safari('close', url)
+                return page
+            out = _safari('read', url, timeout=120)
+            return _safari_page(out) if out else None
+    print('The human check was not passed in time: going on without it.', file=sys.stderr, flush=True)
+    return None
 
 
 def cache_wait(urls, wait=15, settle=3):
@@ -8814,28 +8988,172 @@ def ladder(url, take, archives=True, max_time=25, only=None, headers=None, quiet
     for name, get in ladder_steps(url, archives, headers):
         if not (only and name not in only) and (result := attempt(name, get)) is not None:
             return result
-    if load and (not only or 'cache' in only) and safari_load(url) and cache_wait([url]):
-        return attempt('cache', _cached)
+    if load and (not only or 'cache' in only) and not page_gone(url) and (page := safari_load(url)):
+        if page['state'] == 'check':
+            page = safari_check(url)
+        if page:   # Safari's cache has the file as sent (a PDF), else the page as shown
+            if cache_wait([url]) and (result := attempt('cache', _cached)) is not None:
+                return result
+            if page['state'] == 'loaded':
+                return attempt('safari', lambda u, t: _got(200, page['url'] or url, {'content-type': 'text/html; charset=utf-8'},
+                                                           page['html'].encode()))
     return None
 
 
 def open_for_user(url):
-    """The last step, when no step gets the link: open it in the user's browser, where they save it
-    themselves. Prints what to do; defuddle doesn't wait."""
+    """The last step, when no step gets the link: open it in the user's browser and wait (BROWSER_WAIT)
+    until they let it load there or save it, then go on with that (wait_in_browser). Returns when
+    they close its tab or the time is up. In a run that already waited (DEFUDDLE_RERUN): only says so."""
+    if os.environ.get('DEFUDDLE_RERUN'):
+        print('What the browser gave can\'t be read either.', file=sys.stderr)
+        return
+    if page_gone(url):
+        print('The page doesn\'t exist (HTTP 404 on every step): not opening it in your browser.', file=sys.stderr)
+        return
+    if page := _SAFARI_PAGES.get(url):   # Safari had it: the user's browser wouldn't show more
+        if page['state'] != 'check':   # (a check the user didn't pass has said so already)
+            print(f'Safari couldn\'t load it either ({safari_problem(url)}): not opening it in your browser.',
+                  file=sys.stderr)
+        return
     import webbrowser
+    before = _site_tabs(url)   # the user's own tabs on its site, already open
     try:
         webbrowser.open(url)
     except Exception:
         pass
     home, folder = os.path.expanduser('~'), downloads_dir()
     shown = '~' + folder[len(home):] if folder.startswith(home + os.sep) else folder
+    limit = f'up to {BROWSER_WAIT // 60} min' if BROWSER_WAIT >= 120 else \
+        f'up to {BROWSER_WAIT} s' if BROWSER_WAIT else 'with no time limit'
     print(f'Opened in your browser: {url}\n'
           + ('A hidden Safari window didn\'t get it either. Save it there: ' if url in _SAFARI_LOADED else
-             f'In Safari it is enough to let it load (scroll through it for its images): run defuddle again '
-             f'and it reads the page from Safari\'s cache. Otherwise save it there: ' if sys.platform == 'darwin'
-             else 'Save it there: ')
+             'In Safari it is enough to let it load (scroll through it for its images). Otherwise save it there: '
+             if sys.platform == 'darwin' else 'Save it there: ')
           + f'with the defuddle browser extension, or save the page (or the PDF) to {shown}.\n'
-          f'A saved file is read with: defuddle.py <file> --source {shlex.quote(url)}', file=sys.stderr)
+          f'Waiting for it ({limit}); closing its tab means it didn\'t load and ends the wait.',
+          file=sys.stderr, flush=True)
+    wait_in_browser(url, folder, before)
+
+
+_BROWSER_APPS = {'safari': 'Safari', 'chrome': 'Google Chrome', 'edge': 'Microsoft Edge',
+                 'brave': 'Brave Browser', 'chromium': 'Chromium'}   # whose tabs AppleScript can list
+
+
+def _browser_tabs():
+    """The addresses open in the default browser's tabs ([] when it isn't running), or None when
+    they can't be read (not macOS, Firefox, no permission). A hidden window's tabs aren't listed."""
+    app = _BROWSER_APPS.get(_default_browser()[0]) if sys.platform == 'darwin' else None
+    if not app:
+        return None
+    try:
+        r = subprocess.run(['osascript', '-s', 's', '-e', f'if application "{app}" is running then '
+                            f'tell application "{app}" to return URL of every tab of every window'],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if r.returncode else [s.replace('\\"', '"') for s in re.findall(r'"((?:[^"\\]|\\.)*)"', r.stdout)]
+
+
+def _site_tabs(url):
+    """How many of the browser's tabs are on url's site, or None when they can't be read."""
+    tabs = _browser_tabs()
+    return None if tabs is None else sum(_cache_key(t)[0] == _cache_key(url)[0] for t in tabs)
+
+
+def _where_from(path):
+    """The addresses macOS noted a download came from (the file, the page it was on), or []."""
+    try:
+        r = subprocess.run(['xattr', '-px', 'com.apple.metadata:kMDItemWhereFroms', path],
+                           capture_output=True, text=True, timeout=10)
+        return [u for u in plistlib.loads(bytes.fromhex(r.stdout.replace('\n', ' '))) if isinstance(u, str)] \
+            if r.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError, plistlib.InvalidFileException):
+        return []
+
+
+def _saved_download(url, folder, since, sizes):
+    """A page (.html, .webarchive) or PDF saved to folder since `since` from url's site, once it is
+    complete (no partial download beside it, the same size as 2 s before), or None. Its site comes
+    from the address in the saved page or the browser's where-from note; a file that names none counts."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    for name in names:
+        path = os.path.join(folder, name)
+        if not name.lower().endswith(_SAVED_PAGE + ('.pdf',)) or \
+                any(n in names for n in (name + '.part', name + '.crdownload', name + '.download')):
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if st.st_mtime < since or not os.path.isfile(path):
+            continue
+        stable, sizes[name] = sizes.get(name) == st.st_size, st.st_size
+        if not stable:
+            continue
+        try:
+            sources = _where_from(path) if name.lower().endswith('.pdf') else [read_saved_page(path)[1]]
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            continue
+        sources = [s for s in sources if s]
+        if not sources or any(_cache_key(s)[0] == _cache_key(url)[0] for s in sources):
+            return path
+    return None
+
+
+def wait_in_browser(url, folder, before):
+    """After the link opened in the user's browser: every 2 s, look for a new copy of it in Safari's
+    cache (they let it load) and in folder (they saved it), and run defuddle again on it in this
+    process: on the link (the cache step reads it) or on the saved file with --source. Returns when
+    its tab is closed (the tabs on the link's site, more than `before` once it opened, are back to
+    `before`), or after BROWSER_WAIT s (0: no limit)."""
+    _release_slot()   # no converting while waiting for the user
+    start, sizes, seen = time.time(), {}, False
+    old = (_cached(url, 0) or {}).get('body')   # a copy the steps already found unusable
+
+    def found():
+        got = _cached(url, 0)
+        if got and got['body'] != old and not blocked(got):
+            _rerun(url, 'Safari has it now')
+        if saved := _saved_download(url, folder, start, sizes):
+            _rerun(saved, f'Saved: {saved}', source=url)
+
+    while not BROWSER_WAIT or time.time() < start + BROWSER_WAIT:
+        time.sleep(2)
+        found()
+        tabs = _site_tabs(url)
+        if tabs is not None and before is not None and tabs > before:
+            seen = True
+        elif seen and tabs is not None:
+            time.sleep(3)   # a download just started may still be finishing
+            found()
+            print('Its tab was closed: going on without it.', file=sys.stderr, flush=True)
+            return
+    print('Nothing came in from the browser in time: going on without it.', file=sys.stderr, flush=True)
+
+
+def _rerun(link, why, source=None):
+    """Run defuddle again in this process on link (the same arguments, the link replaced; source: as
+    --source), now that the browser has it. Doesn't return."""
+    argv = sys.argv[1:]
+    i = argv.index(_RAW_URL) if _RAW_URL in argv else 0
+    argv[i:i + 1] = [link] + (['--source', source] if source else [])
+    print(f'{why}: reading it again...', file=sys.stderr, flush=True)
+    sys.stdout.flush()
+    os.environ['DEFUDDLE_RERUN'] = '1'
+    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + argv)
+
+
+_RAW_URL = None   # the link as given (main), replaced by _rerun
+
+
+def page_gone(url):
+    """Every live step that answered said 404 or 410: the page doesn't exist (an archive may still
+    have had it; those were tried before this is asked)."""
+    live = [r for r in _REFUSED.get(url) or [] if r.split(':')[0] in ('browser', 'chrome', 'contact', 'google')]
+    return bool(live) and all(r.endswith(('HTTP 404', 'HTTP 410')) for r in live)
 
 
 def refused_message(url):
@@ -10834,7 +11152,8 @@ def main(argv=None):
         if os.environ.get('DEFUDDLE_BATCH_CHILD'):   # never a batch inside a batch: that multiplies
             sys.exit(f'Error: a batch link was given {len(args.urls)} links: {" ".join(args.urls)}')
         sys.exit(run_batch(args.urls, argv, args.per_link))
-    raw_url = args.urls[0]
+    global _RAW_URL
+    raw_url = _RAW_URL = args.urls[0]
 
     _is_special = (
         os.path.isabs(raw_url) or
