@@ -4,7 +4,7 @@ import html, re, sys
 from urllib.parse import quote, urljoin
 from lib.config import ENABLE_PAPER, ENABLE_YOUTUBE, MIN_WORDS
 from lib import jobs, llm, notes, paper_meta, state, vault, yt
-from lib.web import archives, checks, handoff, ladder, parse
+from lib.web import archives, checks, compiled, handoff, ladder, parse
 
 
 def build_article(d, url, project, created, method=None):
@@ -71,9 +71,12 @@ def fetch_article(url, only=None):
     is followed; a page is read from its own .md source when it has one, else parsed. A page
     counts when usable(); a site with a bpc rule may give only a preview, so the length a page
     states carries over to later steps, whose copies (archived previews) often don't state it.
-    When every step gives only a preview, the longest is returned with a warning.
+    When every step gives only a preview, the longest is returned with a warning. defuddle-web
+    does all this instead when it is installed (compiled.py).
     Returns (d, used_method, target): d is {'pdf': True} for a PDF (its Got waits in
     state.fetched_pdf); target is the page, paper or PDF to continue with, else None."""
+    if (path := compiled.program()) and (found := compiled.fetch_article(path, url, only)) is not None:
+        return found
     previews, stated, first = [], 0, []
     state.refresh_seen.add(url)
 

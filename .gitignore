@@ -3,3 +3,5 @@ __pycache__/
 .DS_Store
 .claude/
 *.code-workspace
+defuddle-web
+defuddle-web.exe

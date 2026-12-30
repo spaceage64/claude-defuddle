@@ -1,6 +1,6 @@
 """Web archives: Wayback Machine, archive.is, Arquivo.pt, Common Crawl."""
 
-import gzip, json, re, subprocess, sys, time
+import gzip, json, os, re, subprocess, sys, time
 from urllib.parse import quote, urlencode, urljoin, urlparse
 from lib.config import COMMON_CRAWL_INDEXES, INTERNET_ARCHIVE_API_KEY, MIN_WORDS, WAYBACK_SAVE_WAIT
 from lib.web import checks, http, links, parse
@@ -69,7 +69,7 @@ def archive_is_snapshot(url):
 def archive_is_save(url):
     """Submit URL to archive.is and return snapshot URL, or None."""
     try:
-        result = http.curl('https://archive.is/submit/', '-D', '-', '-o', '/dev/null', '-X', 'POST', '-d', f'url={quote(url, safe="")}&anyway=1', max_time=85, text=True, follow=False)
+        result = http.curl('https://archive.is/submit/', '-D', '-', '-o', os.devnull, '-X', 'POST', '-d', f'url={quote(url, safe="")}&anyway=1', max_time=85, text=True, follow=False)
         for line in result.stdout.split('\n'):
             line = line.strip()
             if line.lower().startswith('location:'):
