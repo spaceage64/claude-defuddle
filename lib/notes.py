@@ -1,6 +1,6 @@
 """Note text: frontmatter, headings and contents, titles, printing and saving notes."""
 
-import base64, os, re, sys
+import base64, html, os, re, sys
 from urllib.parse import urlparse
 from lib.config import ENABLE_IMAGES
 from lib import files, mdtext, pdf_clean, vault
@@ -38,6 +38,24 @@ _METHOD_LABELS = {'native': 'web', 'native-md': 'web', 'native-page': 'web', 'br
 def method_field(method):
     """'method: defuddle-…' frontmatter line: web, archive, youtube, podcast, arxiv, marker or datalab."""
     return frontmatter_field('method', f'defuddle-{_METHOD_LABELS.get(method, method)}') if method else None
+
+
+def description_md(text):
+    """A podcast episode's HTML description as Markdown: paragraphs, lists, links."""
+    text = re.sub(r'\s*<br\s*/?>\s*', '\n', text)
+    text = re.sub(r'<a\b[^>]*href="([^"]*)"[^>]*>(.*?)</a>', lambda m: f'[{m.group(2)}]({html.unescape(m.group(1))})',
+                  text, flags=re.S)
+
+    def items(m):
+        mark = iter(f'{n}.' for n in range(1, 1000)) if m.group(1) == 'ol' else None
+        lis = re.findall(r'<li\b[^>]*>(.*?)</li>', m.group(2), re.S)
+        return '\n\n' + '\n'.join(f'{next(mark) if mark else "-"} {li.strip()}' for li in lis) + '\n\n'
+
+    text = re.sub(r'<(ol|ul)\b[^>]*>(.*?)</\1>', items, text, flags=re.S)
+    text = re.sub(r'</?p\b[^>]*>', '\n\n', text)
+    text = html.unescape(re.sub(r'<[^>]+>', '', text)).replace('\xa0', ' ')
+    text = '\n'.join(line.strip() for line in text.split('\n'))
+    return re.sub(r'\n{3,}', '\n\n', text).strip()
 
 
 def build_frontmatter(created, tags, extra_fields):

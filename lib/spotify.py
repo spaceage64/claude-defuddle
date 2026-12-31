@@ -101,24 +101,6 @@ def cached_transcript(episode_id, since=0):
     return None
 
 
-def _description_md(text):
-    """The episode's HTML description as Markdown: paragraphs, lists, links."""
-    text = re.sub(r'\s*<br\s*/?>\s*', '\n', text)
-    text = re.sub(r'<a\b[^>]*href="([^"]*)"[^>]*>(.*?)</a>', lambda m: f'[{m.group(2)}]({html.unescape(m.group(1))})',
-                  text, flags=re.S)
-
-    def items(m):
-        mark = iter(f'{n}.' for n in range(1, 1000)) if m.group(1) == 'ol' else None
-        lis = re.findall(r'<li\b[^>]*>(.*?)</li>', m.group(2), re.S)
-        return '\n\n' + '\n'.join(f'{next(mark) if mark else "-"} {li.strip()}' for li in lis) + '\n\n'
-
-    text = re.sub(r'<(ol|ul)\b[^>]*>(.*?)</\1>', items, text, flags=re.S)
-    text = re.sub(r'</?p\b[^>]*>', '\n\n', text)
-    text = html.unescape(re.sub(r'<[^>]+>', '', text)).replace('\xa0', ' ')
-    text = '\n'.join(line.strip() for line in text.split('\n'))
-    return re.sub(r'\n{3,}', '\n\n', text).strip()
-
-
 def episode_details(url):
     """What Spotify's public episode page tells about the episode: {title, show, publisher,
     description, duration, published, image}, or {} when it can't be read."""
@@ -138,7 +120,7 @@ def episode_details(url):
         'title':       ep.get('name') or '',
         'show':        show.get('name') or '',
         'publisher':   (show.get('publisher') or {}).get('name') or '',
-        'description': _description_md(ep.get('htmlDescription') or '') or ep.get('description') or '',
+        'description': notes.description_md(ep.get('htmlDescription') or '') or ep.get('description') or '',
         'duration':    ms // 1000 if ms else None,
         'published':   ((ep.get('releaseDate') or {}).get('isoString') or '')[:10],
         'image':       images[-1]['url'] if images else '',

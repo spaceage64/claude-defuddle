@@ -51,6 +51,9 @@ def parse_ttml(ttml_path):
     SENTENCES_PER_CHUNK = 5
     tree = ET.parse(ttml_path)
     root = tree.getroot()
+    # spaceBetweenWords="false": each word holds the space before it (' Tim.')
+    glue = '' if (root.find(f'{{{NS_TT}}}body') is not None and
+                  root.find(f'{{{NS_TT}}}body').get(f'{{{NS_POD}}}spaceBetweenWords') == 'false') else ' '
 
     # Collect all sentences with speaker and begin time
     sentences = []
@@ -63,7 +66,7 @@ def parse_ttml(ttml_path):
             begin = yt.ttml_time_to_seconds(begin_str)
             words = [s.text for s in span
                      if s.get(f'{{{NS_POD}}}unit') == 'word' and s.text]
-            text = ' '.join(words).strip()
+            text = glue.join(words).strip()
             if text:
                 sentences.append({'speaker': speaker, 'text': text, 'time': begin})
 
@@ -104,7 +107,8 @@ def get_podcast_metadata(episode_id, show_id=None):
                     SELECT COALESCE(e.ZTITLE, e.ZITUNESTITLE), e.ZAUTHOR, d.ZPLAINTEXT,
                            m.ZDURATION, e.ZPUBDATE, e.ZGUID,
                            p.ZTITLE, p.ZFEEDURL, p.ZSTORECLEANURL,
-                           e.ZSEASONNUMBER, e.ZEPISODENUMBER
+                           e.ZSEASONNUMBER, e.ZEPISODENUMBER,
+                           d.ZTEXT, COALESCE(e.ZARTWORKTEMPLATEURL, p.ZARTWORKTEMPLATEURL)
                     FROM ZMTEPISODE e
                     JOIN ZMTPODCAST p ON e.ZPODCAST = p.Z_PK
                     LEFT JOIN ZMTEPISODEDESCRIPTION d ON d.Z_PK = e.ZDESCRIPTIONOBJECT
@@ -118,10 +122,13 @@ def get_podcast_metadata(episode_id, show_id=None):
         if row:
             pub_unix = (row[4] + 978307200) if row[4] else None
             pub_date = datetime.fromtimestamp(pub_unix, tz=timezone.utc).strftime('%Y-%m-%d') if pub_unix else ''
+            # The description's HTML (paragraphs and lists kept), else its plain text; the episode's
+            # artwork, else the show's ({w}x{h}bb.{f} filled in as the iTunes API's 600x600 JPEG)
+            art = re.sub(r'\{w\}x\{h\}bb\.\{f\}$', '600x600bb.jpg', row[12] or '')
             return {
                 'title':       row[0] or '',
                 'author':      row[1] or '',
-                'description': row[2] or '',
+                'description': notes.description_md(row[11] or '') or row[2] or '',
                 'duration':    row[3],
                 'published':   pub_date,
                 'guid':        row[5] or '',
@@ -130,6 +137,7 @@ def get_podcast_metadata(episode_id, show_id=None):
                 'store_url':   row[8] or '',
                 'season':      row[9],
                 'episode':     row[10],
+                'artwork_url': art if art.startswith('https://') and '{' not in art else '',
             }
 
     # 2. Fall back to iTunes show lookup (more reliable than direct episode lookup). It gives the show's
