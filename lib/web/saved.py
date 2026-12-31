@@ -55,6 +55,9 @@ def save_saved_page(path, args):
     address in the file), with the images it holds."""
     page, found = read_saved_page(path)
     url = args.source or found
+    from lib import spotify
+    if spotify.is_spotify_episode(url):
+        return spotify.save_spotify_page(path, page, url, args)
     if not url:
         print('The saved page names no address: pass its link with --source <url>.', file=sys.stderr)
     base = url or 'file://' + quote(path)

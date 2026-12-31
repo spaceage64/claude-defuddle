@@ -2,7 +2,7 @@
 
 A token-saving replacement for Claude Code's `WebFetch`. Paste a link and [Defuddle](https://github.com/kepano/defuddle) plus a small Python script turn it into a clean Markdown note **outside** Claude's context, so Claude only reads the finished result, not the ads, menus and raw HTML. Notes can be saved straight to your [Obsidian](https://obsidian.md) vault (or any folder), with an AI summary, tags and local images.
 
-Works with web pages, YouTube videos, Apple Podcasts, academic papers (DOIs, arXiv, publishers, RFCs), PDFs and books.
+Works with web pages, YouTube videos, Apple Podcasts and Spotify episodes, academic papers (DOIs, arXiv, publishers, RFCs), PDFs and books.
 
 ![Example](img/example.png)
 

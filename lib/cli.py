@@ -3,7 +3,7 @@
 import argparse, os, re, sys
 from datetime import datetime
 from lib.config import ENABLE_PAPER, ENABLE_PODCAST, ENABLE_YOUTUBE, KEEP_PDF
-from lib import jobs, paper_meta, paper_note, pdf_note, podcast, state, vault, yt
+from lib import jobs, paper_meta, paper_note, pdf_note, podcast, spotify, state, vault, yt
 from lib.web import archives, article, checks, ladder, links, page_images, saved, steps
 
 
@@ -125,6 +125,8 @@ def main(argv=None):
         return pdf_note.save_pdf(url, args)
     if ENABLE_PODCAST and podcast.is_apple_podcast(url):
         return podcast.save_podcast(url, args)
+    if ENABLE_PODCAST and spotify.is_spotify_episode(url):
+        return spotify.save_spotify(url, args)
 
     # YouTube: defuddle's page parse plus yt-dlp, no archive cascade. A video without subtitles
     # has only a few words but isn't JS-rendered, and archives don't have its transcript either

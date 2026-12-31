@@ -109,17 +109,17 @@ def _saved_download(url, folder, since, sizes):
     return None
 
 
-def wait_in_browser(url, folder, before):
+def wait_in_browser(url, folder, before, cache=True):
     """After the link opened in the user's browser: every 2 s, look for a new copy of it in Safari's
-    cache (they let it load) and in folder (they saved it), and run defuddle again on it in this
-    process: on the link (the cache step reads it) or on the saved file with --source. Returns when
-    its tab is closed (the tabs on the link's site, more than `before` once it opened, are back to
-    `before`), or after BROWSER_WAIT s (0: no limit)."""
+    cache (they let it load; not with cache=False) and in folder (they saved it), and run defuddle
+    again on it in this process: on the link (the cache step reads it) or on the saved file with
+    --source. Returns when its tab is closed (the tabs on the link's site, more than `before` once it
+    opened, are back to `before`), or after BROWSER_WAIT s (0: no limit)."""
     start, sizes, seen = time.time(), {}, False
-    old = getattr(ladder._cached(url, 0), 'body', None)   # a copy the steps already found unusable
+    old = getattr(ladder._cached(url, 0), 'body', None) if cache else None   # a copy the steps found unusable
 
     def found():
-        got = ladder._cached(url, 0)
+        got = ladder._cached(url, 0) if cache else None
         if got and got.body != old and not checks.blocked(got):
             _rerun(url, 'Safari has it now')
         if saved := _saved_download(url, folder, start, sizes):

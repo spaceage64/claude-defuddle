@@ -5,7 +5,7 @@ description: "Extract clean markdown content from web pages using Defuddle CLI. 
 
 # Defuddle
 
-Use Defuddle CLI to extract clean readable content from any web page — including YouTube videos (transcript + chapters), Apple Podcasts episodes (transcript + chapters), academic papers and books (PDF → markdown via DOI, arXiv, SSRN, Academia.edu, publisher article links like ScienceDirect, Wiley and Springer, paper indexes like PubMed and NBER, or university repository pages), plain PDF URLs, and local PDF file paths.
+Use Defuddle CLI to extract clean readable content from any web page — including YouTube videos (transcript + chapters), Apple Podcasts episodes (transcript + chapters), Spotify episodes (transcript + chapters, from a page the user saves), academic papers and books (PDF → markdown via DOI, arXiv, SSRN, Academia.edu, publisher article links like ScienceDirect, Wiley and Springer, paper indexes like PubMed and NBER, or university repository pages), plain PDF URLs, and local PDF file paths.
 
 ## Fetch and present
 
@@ -38,20 +38,23 @@ Use the output to answer the user's question or complete the task. The script au
 > [!warning] Apple Podcasts — Transcript Not Cached
 > If stderr contains "Podcast transcript not found locally", **STOP immediately.** Show the user the `podcasts://` deep link printed in the message and ask them to open it, view the transcript in the Podcasts app, then let you know when done. Once confirmed, retry with the exact same command — the transcript will now be cached locally.
 
+> [!note] Spotify — The User Saves the Transcript
+> Spotify shows an episode's transcript only in its web player, logged in. A Spotify episode link opens in the user's browser (stderr `Opened in your browser: …`) and defuddle waits: tell them in one line to open the episode's **Transcript** tab and save the page to Downloads (Safari: File > Save As, Web Archive). defuddle notices the saved page and goes on with it. A page saved without the transcript says so (`doesn't hold the episode's transcript`). A saved Spotify page given as a file path works the same way.
+
 ## Save to Vault
 
 1. Ask: "Want to save this to the vault?"
-2. If yes: determine a folder name from context (e.g. a project or topic name), or ask if unclear.
+2. If yes: determine the folder to save in from context — a project, and optionally the category (parent folder) it lives in — or ask if unclear. An existing project folder (`{vault}/{Category}/{project}/`) is saved under its category automatically, so `--project` alone is enough; `--category` is only needed for a new folder. Either `--project` or `--category` is enough to save.
 3. Run the script — it writes the file and prints the saved path:
 
 ```bash
 python3 <skill folder>/defuddle.py \
-  "<url>" ["<url2>" ...] --project "{folder}" --created "{YYYY-MM-DD}" \
+  "<url>" ["<url2>" ...] [--project "{project}"] [--category "{Category}"] --created "{YYYY-MM-DD}" \
   [--filename "kebab-case-name"] [--method browser|chrome|contact|google|cache|wayback|archive-is|arquivo|common-crawl] \
   [--source "<url>"] [--download] [--video-quality 720p] [--audio-quality 64k] [--keep-pdf | --no-keep-pdf] [--doi "<doi>"]
 ```
 
-- `--project`: subfolder name inside your vault (e.g. `my-project`, `research`)
+- `--project` / `--category`: the folder inside the vault, and an optional parent folder above it (e.g. `--category Research --project llms` → `{vault}/Research/llms/`); with only one of them the note goes directly under that folder
 - `--filename`: optional override; script auto-generates from the title via AI if omitted; with several links, give one `--filename` per link in the same order (see “Several links” below)
 - `--method`: use only this step of the ladder (the steps are described above)
 - `--source` (a local `.html`/`.webarchive` page or PDF the user saved): the link it was saved from, used as the note's source; give it once per file in a batch. A saved page without it uses the address the file names (Chrome's “saved from” comment, a webarchive's URL, the canonical link), if any.
@@ -74,8 +77,13 @@ python3 <skill folder>/defuddle.py \
 - **Images that couldn't be got** (`WARNING: N of M images could not be got (…)`): images are fetched like pages (a saved page's own copies, then curl, then the same ladder: browser, Chrome, contact, Google, Safari's cache, archived copies of the image); the ones still missing stay as links to the website. They weren't in Safari's cache either — usually because Safari loads images only as they come into view. With `SAFARI_LOAD` on, defuddle has already loaded the page in a hidden Safari window for them (`From Safari's cache: N of M images`) and the warning says so: just report the missing count. Otherwise offer, in one line: the user opens the page in Safari and scrolls through all of it, then you run the `--retry-images` command the warning prints (`defuddle.py --retry-images "<note.md>"`). It gets the images again (now from Safari's cache), processes them like any other image (type, compression, dark-mode `#invert`), numbers them after the note's existing images and rewrites their links; report how many it saved and whether any are still missing.
 - Relay any other `WARNING:` lines to the user: a failed download (note keeps the YouTube embed), or a non-H.264 video — the warning includes a ready-made ffmpeg command converting to H.264 (<1080p) or H.265 (1080p+); offer to run it.
 
-Notes are saved to `{vault}/{folder}/defuddle/`. RFCs (DOI `10.17487/RFC…`, also IETF draft links that became an RFC) are named `{number, 5 digits}-{first author}-{a few words}` (e.g. `08633-reilly-ntp-best-practices`).
+Notes are saved by source type (category and project each optional):
+- Articles and PDFs → `{vault}/[{Category}/][{project}/]docs/`
+- YouTube, Apple Podcasts & Spotify → `{vault}/[{Category}/][{project}/]transcripts/`
+- Papers → `{vault}/[{Category}/][{project}/]papers/`
+- RFCs (DOI `10.17487/RFC…`, also IETF draft links that became an RFC) → `{vault}/[{Category}/][{project}/]rfcs/`, named `{number, 5 digits}-{first author}-{a few words}` (e.g. `08633-reilly-ntp-best-practices`)
+- Books → `{vault}/[{Category}/][{project}/]books/`
 
-The vault path is set via `VAULT_PATH` in `settings.py`. See README for setup.
+The vault path comes from `VAULT_PATH` in `settings.py` (see README).
 
 4. Confirm the path printed by the script: "Saved to `{path}`"
