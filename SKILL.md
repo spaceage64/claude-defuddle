@@ -5,7 +5,7 @@ description: "Extract clean markdown content from web pages using Defuddle CLI. 
 
 # Defuddle
 
-Use Defuddle CLI to extract clean readable content from any web page — including YouTube videos (transcript + chapters), Apple Podcasts episodes (transcript + chapters), Spotify episodes (transcript + chapters, from a page the user saves), academic papers and books (PDF → markdown via DOI, arXiv, SSRN, Academia.edu, publisher article links like ScienceDirect, Wiley and Springer, paper indexes like PubMed and NBER, or university repository pages), plain PDF URLs, and local PDF file paths.
+Use Defuddle CLI to extract clean readable content from any web page — including YouTube videos (transcript + chapters), Apple Podcasts episodes (transcript + chapters), Spotify episodes (transcript + chapters, once the user opens its Transcript tab), academic papers and books (PDF → markdown via DOI, arXiv, SSRN, Academia.edu, publisher article links like ScienceDirect, Wiley and Springer, paper indexes like PubMed and NBER, or university repository pages), plain PDF URLs, and local PDF file paths.
 
 ## Fetch and present
 
@@ -38,8 +38,8 @@ Use the output to answer the user's question or complete the task. The script au
 > [!warning] Apple Podcasts — Transcript Not Cached
 > If stderr contains "Podcast transcript not found locally", **STOP immediately.** Show the user the `podcasts://` deep link printed in the message and ask them to open it, view the transcript in the Podcasts app, then let you know when done. Once confirmed, retry with the exact same command — the transcript will now be cached locally.
 
-> [!note] Spotify — The User Saves the Transcript
-> Spotify shows an episode's transcript only in its web player, logged in. A Spotify episode link opens in the user's browser (stderr `Opened in your browser: …`) and defuddle waits: tell them in one line to open the episode's **Transcript** tab and save the page to Downloads (Safari: File > Save As, Web Archive). defuddle notices the saved page and goes on with it. A page saved without the transcript says so (`doesn't hold the episode's transcript`). A saved Spotify page given as a file path works the same way.
+> [!note] Spotify — The User Opens the Transcript Tab
+> Spotify fetches an episode's transcript only when its **Transcript** tab is opened (in the Spotify app or the logged-in web player). On macOS defuddle reads it, with times, from the Spotify app's or Safari's cache: an episode whose transcript the user opened already is read at once. Otherwise the link opens in the Spotify app (macOS, when installed; stderr `Opened in the Spotify app: …`) or the user's browser (`Opened in your browser: …`), and defuddle waits: tell them in one line to open the episode's Transcript tab (no scrolling needed). In Safari or the app that is enough (`The transcript has loaded: reading it...`); in another browser, or outside macOS, they save the page to Downloads too and defuddle goes on with that file (no times). A page saved without the transcript says so (`doesn't hold the episode's transcript`). A saved Spotify page given as a file path works the same way.
 
 ## Save to Vault
 

@@ -34,19 +34,32 @@ def _cache_key(url):
 def browser_cache(urls):
     """{url: bytes} of the urls that Safari has in its cache (macOS): a page the user just opened,
     or its images, that the site refuses to scripts."""
-    want, found = {_cache_key(u): u for u in urls}, {}
-    records = [f for c in SAFARI_CACHES for f in glob.glob(os.path.join(os.path.expanduser(c), 'Version *',
-                                                                           'Records', '*', 'Resource', '*'))
-               if not f.endswith('-blob')]
-    for path in sorted(records, key=lambda f: os.path.getmtime(f) if os.path.exists(f) else 0):   # newest wins
+    want = {_cache_key(u): u for u in urls}
+    return cache_bodies(lambda url: want.get(_cache_key(url)))
+
+
+def _mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0
+
+
+def cache_bodies(asked_for, since=0):
+    """{asked: bytes} of the resources in Safari's cache whose URL asked_for(url) names as asked
+    (None: not wanted); of two, the newer. since: only records written since then (a time)."""
+    found = {}
+    records = [(_mtime(f), f) for c in SAFARI_CACHES for f in glob.glob(os.path.join(
+        os.path.expanduser(c), 'Version *', 'Records', '*', 'Resource', '*')) if not f.endswith('-blob')]
+    for _, path in sorted((r for r in records if r[0] >= since), key=lambda r: r[0]):   # newest wins
         try:
             with open(path, 'rb') as f:
                 d = f.read()
             i = d.find(b'Resource')
             url, end = _webkit_string(d, i + len(b'Resource')) if i >= 0 else (None, 0)
-            if not url or _cache_key(url) not in want:
+            asked = asked_for(url) if url else None
+            if not asked:
                 continue
-            asked = want[_cache_key(url)]
             if os.path.exists(path + '-blob'):
                 with open(path + '-blob', 'rb') as f:
                     found[asked] = f.read()
