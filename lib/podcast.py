@@ -3,7 +3,7 @@
 import glob, json, os, re, sys
 from datetime import datetime, timezone
 from lib import jobs, llm, notes, vault, yt
-from lib.web import http
+from lib.web import compiled, http
 
 
 # ── Apple Podcasts ────────────────────────────────────────────────────────────
@@ -132,25 +132,15 @@ def get_podcast_metadata(episode_id, show_id=None):
                 'episode':     row[10],
             }
 
-    # 2. Fall back to iTunes show lookup (more reliable than direct episode lookup).
-    # Paginates in batches of 200 until the episode is found or results are exhausted.
+    # 2. Fall back to iTunes show lookup (more reliable than direct episode lookup). It gives the show's
+    # newest 200 episodes only: the API ignores offset, so an older episode isn't there.
     if not show_id:
         return {}
     try:
-        ep = None
-        offset = 0
-        while ep is None:
-            api_url = (f'https://itunes.apple.com/lookup?id={show_id}'
-                       f'&entity=podcastEpisode&limit=200&offset={offset}')
-            result = http.curl(api_url)
-            data = json.loads(result.stdout.decode('utf-8', errors='replace'))
-            batch = [r for r in data.get('results', []) if r.get('kind') == 'podcast-episode']
-            if not batch:
-                break
-            ep = next((r for r in batch if r.get('trackId') == int(episode_id)), None)
-            if len(batch) < 200:
-                break  # last page
-            offset += 200
+        result = http.curl(f'https://itunes.apple.com/lookup?id={show_id}&entity=podcastEpisode&limit=200')
+        data = json.loads(result.stdout.decode('utf-8', errors='replace'))
+        ep = next((r for r in data.get('results', [])
+                   if r.get('kind') == 'podcast-episode' and r.get('trackId') == int(episode_id)), None)
         if not ep:
             return {}
         duration_ms = ep.get('trackTimeMillis')
@@ -352,6 +342,11 @@ def build_apple_podcast(url, project, created, ttml_path, meta=None):
 
 def save_podcast(url, args):
     """Apple Podcasts: local TTML transcript, no HTTP cascade needed → transcripts/."""
+    if (program := compiled.program()) and (answer := compiled.call(
+            program, 'podcast', url=url, category=args.category, project=args.project, created=args.created,
+            filename=args.filename, read_only=notes.read_only(args))):
+        print(answer['stdout'], end='')   # defuddle-web: the same, in Rust
+        return
     episode_id = apple_podcast_id(url)
     ttml_path  = find_podcast_ttml(episode_id) if episode_id else None
     if not ttml_path:
