@@ -6,8 +6,9 @@
 --   load WINDOW REFERRER LINK_JSON: a tab in defuddle's hidden window (made once per Safari session;
 --     WINDOW 0 = none yet) loads the link, coming from the referrer page when there is one; a
 --     loaded page is scrolled to its end (lazy images load) and its images waited for; the page is
---     read as shown and the tab closes. Prints the window's id, the page's state, its address and
---     the page, one per line.
+--     read as shown and the tab closes, and the window too once it holds only blank tabs (another
+--     run may still use it). Prints the window's id, the page's state, its address and the page,
+--     one per line.
 --   state: the state of the user's own tab on the link's site ('gone' without one)
 --   read: that tab scrolled and read like a loaded one, then closed; close: that tab closed
 on pageState(t)
@@ -52,6 +53,23 @@ on readTab(t)
 		return do JavaScript "document.documentElement.outerHTML" in t
 	end tell
 end readTab
+
+-- defuddle's hidden window closed when nothing but blank tabs (its first, a Start Page) is left
+on closeIfEmpty(wid)
+	tell application "Safari"
+		try
+			if not (exists window id wid) then return
+			repeat with t in tabs of window id wid
+				set u to ""
+				try
+					set u to URL of t
+				end try
+				if u is not missing value and u is not "" and u is not "favorites://" and u is not "about:blank" then return
+			end repeat
+			close window id wid
+		end try
+	end tell
+end closeIfEmpty
 
 -- The user's newest tab on the site, or missing value (a hidden window's tabs aren't listed)
 on findTab(site)
@@ -114,8 +132,10 @@ on run argv
 				set here to URL of t
 				close t
 			end tell
+			closeIfEmpty(wid)
 		on error e
 			tell application "Safari" to close t
+			closeIfEmpty(wid)
 			error e
 		end try
 		return (wid as text) & linefeed & s & linefeed & here & linefeed & page
