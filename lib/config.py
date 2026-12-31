@@ -60,3 +60,5 @@ CONTACT_EMAIL            = _setting('CONTACT_EMAIL', CONTACT_EMAIL)
 # The user agent for scholarly APIs: with a mailto they serve the request from their faster pool
 CRAWLER_AGENT = 'defuddle/1.0' + (f' (mailto:{CONTACT_EMAIL})' if CONTACT_EMAIL else '')
 AI_API_KEY = {'gemini': GEMINI_API_KEY, 'openai': OPENAI_API_KEY}.get(AI_LLM, '')
+# Tests (and a user in a hurry) can cap the wait for the user's browser or app: DEFUDDLE_BROWSER_WAIT
+BROWSER_WAIT = int(os.environ.get('DEFUDDLE_BROWSER_WAIT') or BROWSER_WAIT)
