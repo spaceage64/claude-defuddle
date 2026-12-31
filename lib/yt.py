@@ -2,7 +2,7 @@
 
 import glob, html, json, os, re, shlex, subprocess, sys, tempfile
 from lib import files, llm, notes
-from lib.web import parse
+from lib.web import compiled, parse
 
 
 def is_youtube(url):
@@ -221,6 +221,8 @@ def yt_info(url):
 def fetch_youtube(url):
     """Defuddle's parse of a YouTube page, with title/channel/date filled in from yt-dlp when
     defuddle returns nothing. Returns {} if neither could read the video."""
+    if (program := compiled.program()) and (answer := compiled.call(program, 'youtube', url=url)):
+        return answer['page']   # defuddle-web: the same, in Rust
     d = parse.fetch_defuddle(url)
     if not d.get('title'):
         info = yt_info(url)
@@ -267,6 +269,9 @@ def youtube_transcript(content, url, vid_id, yt_chapters):
 
 def present_youtube(d, url):
     """Read-only output for a video: title, channel, duration, description and transcript."""
+    if (program := compiled.program()) and (answer := compiled.call(program, 'youtube-print', page=d, url=url)):
+        print(answer['text'])   # defuddle-web: the same, in Rust
+        return
     info      = yt_info(url)
     title     = notes.strip_title_suffix(d.get('title', ''))
     meta_line = ' · '.join(x for x in (d.get('author', ''), yt_duration(info)) if x)

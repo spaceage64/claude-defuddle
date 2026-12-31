@@ -147,8 +147,9 @@ def save_web(url, args, d, used_method, copies=None):
         return
 
     title = d.get('title', '') or notes.title_from_content(d.get('content', ''))
-    if not youtube and (program := compiled.program()) and (answer := compiled.call(
-            program, 'note', page=d, url=url, method=used_method, created=args.created, filename=args.filename)):
+    if (program := compiled.program()) and (answer := compiled.call(
+            program, 'note', page=d, url=url, method=used_method, created=args.created, filename=args.filename,
+            youtube=youtube)):
         note, filename = answer['note'], answer['filename']   # defuddle-web: the note and its name
     else:
         slug = None if args.filename else jobs.in_background(vault.generate_filename, title)
@@ -169,5 +170,6 @@ def save_web(url, args, d, used_method, copies=None):
         # Swap the YouTube embed for the local file; the URL stays in the frontmatter
         return re.sub(r'^!\[\]\(https://youtu\.be/[^)]+\)$', f'![]({local})', note, count=1, flags=re.M)
 
+    download = [url, args.video_quality, args.audio_quality] if youtube and args.download else None
     notes.save_note(note, args, 'transcripts' if youtube else 'docs', filename, source_url=url,
-                    finish=finish if youtube else None, copies=copies)
+                    finish=finish if download else None, copies=copies, download=download)

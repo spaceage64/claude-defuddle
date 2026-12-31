@@ -235,14 +235,16 @@ def free_filename(save_dir, filename, note, source_url=None):
     return name
 
 
-def save_note(note, args, subdir, filename, images_dict=None, source_url=None, finish=None, copies=None):
+def save_note(note, args, subdir, filename, images_dict=None, source_url=None, finish=None, copies=None,
+              download=None):
     """Write a note to {vault}/[category/][project/]{subdir}/{filename}.md, with its images in img/
     (copies: see download_images).
-    finish(note, save_dir, filename) can change the note just before it is written. Returns the
-    folder and the filename used (free_filename may add -2 so another note isn't overwritten)."""
-    if not finish and (program := compiled.program()) and (answer := compiled.call(
+    finish(note, save_dir, filename) can change the note just before it is written (the Python code's
+    YouTube download; defuddle-web does download, [url, video quality, audio quality], itself). Returns
+    the folder and the filename used (free_filename may add -2 so another note isn't overwritten)."""
+    if (program := compiled.program()) and (answer := compiled.call(
             program, 'save', note=note, category=args.category, project=args.project, subdir=subdir, filename=filename,
-            source_url=source_url, images_dict=images_dict, number_from=1,
+            source_url=source_url, images_dict=images_dict, number_from=1, download=download,
             copies={url: base64.b64encode(data).decode() for url, data in (copies or {}).items()})):
         print(answer['saved'])   # defuddle-web: the whole save, in Rust
         return answer['save_dir'], answer['filename']
