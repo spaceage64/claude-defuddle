@@ -169,5 +169,5 @@ def save_web(url, args, d, used_method, copies=None):
         # Swap the YouTube embed for the local file; the URL stays in the frontmatter
         return re.sub(r'^!\[\]\(https://youtu\.be/[^)]+\)$', f'![]({local})', note, count=1, flags=re.M)
 
-    notes.save_note(note, args, 'transcripts' if yt.is_youtube(url) else 'docs', filename, source_url=url, finish=finish,
-              copies=copies)
+    notes.save_note(note, args, 'transcripts' if youtube else 'docs', filename, source_url=url,
+                    finish=finish if youtube else None, copies=copies)

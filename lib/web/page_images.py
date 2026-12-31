@@ -70,6 +70,11 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
     pattern = re.compile(r'!\[(.*?)\]\(((?:\\.|[^)\\])+?)(?:\s+"[^"]*")?\)', re.DOTALL)
     if not pattern.search(content):
         return content
+    if (program := compiled.program()) and (answer := compiled.call(
+            program, 'page-images', content=content, docs_dir=docs_dir, filename_base=filename_base,
+            images_dict=images_dict, source_url=source_url, number_from=number_from,
+            copies={url: base64.b64encode(data).decode() for url, data in (copies or {}).items()})):
+        return answer['content']   # defuddle-web: the same, in Rust
 
     img_dir = os.path.join(docs_dir, 'img')
     _src = lambda m: re.sub(r'\\([()])', r'\1', m.group(2))
@@ -84,12 +89,6 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
     headers = IMAGE_HEADERS | ({'Referer': source_url} if source_url else {})
     failed = {}   # src → why it couldn't be got (what the site answered)
     tmp_name = lambda i: os.path.join(img_dir, f'.{filename_base}-{i}.download')
-    # With defuddle-web: the downloads all at once, IMAGE_JOBS at a time; src → None (got) or why not
-    downloaded = {}
-    todo = [(src, tmp_name(i)) for i, src in enumerate(srcs) if src.startswith('http') and not _local_copy(src, copies)]
-    if todo and (program := compiled.program()) and (answer := compiled.call(
-            program, 'images', items=todo, headers=headers, jobs=IMAGE_JOBS)):
-        downloaded = {src: answer['failed'].get(src) for src, _ in todo}
 
     def fetch(i, src):
         """Save one image under a temporary name; returns its final path, or None."""
@@ -102,21 +101,17 @@ def download_images(content, docs_dir, filename_base, images_dict=None, source_u
                 return imaging._is_valid_image(tmp_path) or None
 
             try:
-                local, why = _local_copy(src, copies), None
-                if not local and src in downloaded:   # already done by defuddle-web
-                    why = downloaded.pop(src)
-                    ok = why is None
-                else:
-                    ok = (local and _write(local)) or \
-                        (http.curl(src, '-o', tmp_path, max_time=30).returncode == 0 and os.path.exists(tmp_path)
-                         and imaging._is_valid_image(tmp_path)) or \
-                        ladder.ladder(src, lambda got: _write(got.body), ladder.IMAGE_ARCHIVE_STEPS, 30, headers=headers,
-                                      quiet=True)
+                local = _local_copy(src, copies)
+                ok = (local and _write(local)) or \
+                    (http.curl(src, '-o', tmp_path, max_time=30).returncode == 0 and os.path.exists(tmp_path)
+                     and imaging._is_valid_image(tmp_path)) or \
+                    ladder.ladder(src, lambda got: _write(got.body), ladder.IMAGE_ARCHIVE_STEPS, 30, headers=headers,
+                                  quiet=True)
                 if ok:
                     final = imaging.finalize_image(tmp_path)
                 else:
-                    failed[src] = why or next(iter(state.refused.get(src) or []),
-                                              ': not found or not an image').split(': ', 1)[1]
+                    failed[src] = next(iter(state.refused.get(src) or []),
+                                       ': not found or not an image').split(': ', 1)[1]
             except Exception:
                 final = None
                 failed[src] = 'error'

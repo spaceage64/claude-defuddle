@@ -1,10 +1,10 @@
 """Note text: frontmatter, headings and contents, titles, printing and saving notes."""
 
-import os, re, sys
+import base64, os, re, sys
 from urllib.parse import urlparse
 from lib.config import ENABLE_IMAGES
 from lib import files, mdtext, pdf_clean, vault
-from lib.web import page_images
+from lib.web import compiled, page_images
 
 
 def yaml_str(s):
@@ -240,6 +240,12 @@ def save_note(note, args, subdir, filename, images_dict=None, source_url=None, f
     (copies: see download_images).
     finish(note, save_dir, filename) can change the note just before it is written. Returns the
     folder and the filename used (free_filename may add -2 so another note isn't overwritten)."""
+    if not finish and (program := compiled.program()) and (answer := compiled.call(
+            program, 'save', note=note, category=args.category, project=args.project, subdir=subdir, filename=filename,
+            source_url=source_url, images_dict=images_dict, number_from=1,
+            copies={url: base64.b64encode(data).decode() for url, data in (copies or {}).items()})):
+        print(answer['saved'])   # defuddle-web: the whole save, in Rust
+        return answer['save_dir'], answer['filename']
     save_dir = vault.get_save_dir(vault.get_vault_path(), args.category, args.project, subdir)
     os.makedirs(save_dir, exist_ok=True)
     filename = free_filename(save_dir, filename, note, source_url)
@@ -248,7 +254,11 @@ def save_note(note, args, subdir, filename, images_dict=None, source_url=None, f
                                copies=copies)
     if finish:
         note = finish(note, save_dir, filename)
-    note = pdf_clean.label_lists(pdf_clean.drop_empty_quotes(pdf_clean.fix_reference_list(_dedup_note_tags(mdtext.markdown_for_html(note)))))
+    if (program := compiled.program()) and (cleaned := compiled.call(program, 'clean', note=note)):
+        note = cleaned['note']   # defuddle-web: the same clean-ups
+    else:
+        note = pdf_clean.label_lists(pdf_clean.drop_empty_quotes(pdf_clean.fix_reference_list(
+            _dedup_note_tags(mdtext.markdown_for_html(note)))))
     files.write_text(os.path.join(save_dir, f'{filename}.md'), note)
     print(f'Saved to {vault.format_saved_path(args.category, args.project, subdir, filename)}')
     return save_dir, filename
