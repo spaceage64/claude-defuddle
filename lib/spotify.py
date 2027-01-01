@@ -381,6 +381,13 @@ def save_spotify(url, args):
     the app or the logged-in web player: one that was opened already is read from the cache (macOS);
     otherwise the episode opens in the Spotify app (macOS, when installed) or the user's browser,
     and defuddle waits until the tab's transcript is in a cache or the page is saved to Downloads."""
+    if (program := compiled.program()) and (answer := compiled.call(
+            program, 'spotify-link', waits=True, url=url, category=args.category, project=args.project,
+            created=args.created, filename=args.filename, read_only=notes.read_only(args))):
+        print(answer['stdout'], end='')   # defuddle-web: the same, in Rust
+        if again := answer.get('rerun'):   # the page the user saved: defuddle runs again on it
+            handoff._rerun(again['link'], again['why'], source=again['source'])
+        return
     url = episode_url(url)
     if _has_transcript(url, 0):
         return save_spotify_page(None, None, url, args)
