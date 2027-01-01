@@ -502,7 +502,7 @@ def load_in_app(url, episode_id):
     or None, why not: 'gone' (no such episode), 'no link' (its page shows no transcript), 'failed')."""
     def press(page):
         pressed = _app('press') if page else None
-        found = _wait_for_ttml(episode_id, 15) if pressed == 'pressed' else None
+        found = _wait_for_ttml(episode_id, 30) if pressed == 'pressed' else None
         return found, 'no link' if pressed == 'no link' else 'failed'
     return _visit_in_app(url, episode_id, 'transcript', press)
 
@@ -511,7 +511,7 @@ def details_in_app(url, episode_id):
     """The episode's catalog details (see _catalog_details), fetched by the Podcasts app when it shows
     the episode in the background (see _visit_in_app); None when it can't."""
     def wait(page):
-        end = time.time() + 5
+        end = time.time() + 15   # the app wrote it when its page showed; longer only when slow
         while page:
             if (entry := _catalog_details(episode_id)) or time.time() >= end:
                 return entry, 'failed'

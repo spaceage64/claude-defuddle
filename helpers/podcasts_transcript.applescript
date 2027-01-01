@@ -28,6 +28,17 @@ on title_()
 	end tell
 end title_
 
+-- The window's title once it is no longer t0 (a page change has happened), checked every 0.15 s
+-- for up to 15 s, so a slow machine is waited for and a fast one isn't
+on changed_(t0)
+	repeat 100 times
+		set t to my title_()
+		if t is not "" and t is not t0 then return t
+		delay 0.15
+	end repeat
+	return my title_()
+end changed_
+
 -- Whether g can scroll (at a page's end it can only scroll up)
 on scrolls(g)
 	tell application "System Events" to set a to name of actions of g
@@ -122,8 +133,16 @@ on press_()
 		set g to contents of g_
 		repeat 12 times
 			if pressLink(g) then return "pressed"
-			-- at the page's end the action is gone
-			tell application "System Events" to if (name of actions of g) does not contain "AXScrollDownByPage" then exit repeat
+			-- at the page's end the action is gone: the link may still be drawing, so it is looked for
+			-- a little longer (up to 3 s) before giving up
+			tell application "System Events" to set atEnd_ to (name of actions of g) does not contain "AXScrollDownByPage"
+			if atEnd_ then
+				repeat 15 times
+					delay 0.2
+					if pressLink(g) then return "pressed"
+				end repeat
+				exit repeat
+			end if
 			tell application "System Events" to perform action "AXScrollDownByPage" of g
 			delay 0.2
 		end repeat
@@ -134,12 +153,12 @@ end press_
 on back_()
 	tell application "System Events" to tell process "Podcasts"
 		set w to window 1
+		set t0 to name of w
 		try
 			set b to UI element 1 of UI element 2 of w
 			if description of b is "Back" then
 				perform action "AXPress" of b
-				delay 0.4
-				return my title_()
+				return my changed_(t0)
 			end if
 		end try
 		set c to entire contents of w
@@ -147,8 +166,7 @@ on back_()
 			try
 				if role of e is "AXButton" and (description of e) is "Back" then
 					perform action "AXPress" of e
-					delay 0.4
-					return my title_()
+					return my changed_(t0)
 				end if
 			end try
 		end repeat
