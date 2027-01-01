@@ -3,7 +3,7 @@
 import bisect, html, re
 from urllib.parse import urljoin
 from lib import mdtext
-from lib.web import ladder, parse
+from lib.web import compiled, ladder, parse
 
 
 # ─── RFCs ─────────────────────────────────────────────────────────────────────
@@ -315,6 +315,8 @@ def _rfc_v3_markdown(page, number):
 def rfc_markdown(number):
     """An RFC as markdown with its links (headings, paragraphs, lists, figures as text blocks,
     links to other RFCs, sections and references), or None when the HTML can't be converted."""
+    if (program := compiled.program()) and (answer := compiled.call(program, 'rfc', number=number)):
+        return answer['markdown']   # defuddle-web: the same, in Rust
     page, _ = ladder.fetch_page(_RFC_HTML.format(number), max_time=30)
     try:
         if re.search(r'<section id="section-1"', page):
