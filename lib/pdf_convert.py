@@ -54,7 +54,12 @@ def _pdf_to_markdown(pdf_path, convert_path):
         return None
 
     def _try_local(precise=None):
-        if not shutil.which('marker_single'):
+        if not _marker_available():
+            return None
+        python = _marker_python()
+        if python is None:
+            print('marker could not be set up (see above); install uv, or: pipx install marker-pdf',
+                  file=sys.stderr)
             return None
         if precise is None:
             precise = MARKER_PRECISE
@@ -71,7 +76,7 @@ def _pdf_to_markdown(pdf_path, convert_path):
         marker_service, key_flag, model_flag = _MARKER_LLM.get(AI_LLM, (None, None, None))
         use_llm = bool(marker_service and (AI_API_KEY or AI_LLM == 'ollama'))
         with tempfile.TemporaryDirectory() as out_dir:
-            cmd = _marker_cmd([convert_path, '--output_dir', out_dir, '--output_format', 'markdown'])
+            cmd = _marker_cmd(python, [convert_path, '--output_dir', out_dir, '--output_format', 'markdown'])
             if precise:
                 cmd += ['--force_ocr']   # without it inline math can stay broken text (*Xt* instead of $X_t$)
             if use_llm:
@@ -144,9 +149,9 @@ def _pdf_to_markdown(pdf_path, convert_path):
                       'text layer); check the note against the PDF.', file=sys.stderr)
 
     if result is None:
-        if not (PDF_PROCESSOR == 'local_first' and shutil.which('marker_single')):
+        if not (PDF_PROCESSOR == 'local_first' and _marker_available()):
             print(
-                'PDF conversion failed. Install local marker with: pipx install marker-pdf\n'
+                'PDF conversion failed. For local marker install uv (brew install uv), or: pipx install marker-pdf\n'
                 'Or set DATALAB_API_KEY (defuddle.py settings or your keys file).',
                 file=sys.stderr
             )
@@ -191,20 +196,96 @@ def _pdf_to_markdown(pdf_path, convert_path):
 with open(programs.helper('marker_json_fix.py'), encoding='utf-8') as _f:
     _MARKER_JSON_FIX = _f.read()
 
-def _marker_cmd(args):
-    """marker_single's command with the JSON repair above loaded first: its own Python (from the
-    script's first line, without -E, which would also be fine) runs a small bootstrap. Falls back
-    to plain marker_single when the script can't be read."""
-    exe = shutil.which('marker_single')
+# marker runs in an environment uv builds (and keeps in its cache) on any Python new enough for
+# it, so no Python update can break it (a pipx install stays tied to the Python it was made with)
+# marker-pdf 2.0.0: the version marker_json_fix.py is written for; six: marker imports it but only
+# got it through markdownify, whose newer versions dropped it; torch 2.16 dropped torch.jit.script,
+# which surya (marker's OCR) uses
+MARKER_PACKAGES   = ['marker-pdf==2.0.0', 'six', 'torch<2.16']
+MARKER_MIN_PYTHON = (3, 10)              # marker-pdf's requires-python
+_MARKER_PYTHON    = []                   # the environment's python once found: [path or None]
+
+
+def _marker_available():
+    return bool(shutil.which('uv') or shutil.which('marker_single'))
+
+
+def _marker_pythons():
+    """The Pythons to build marker's environment on, in order: the system's own (macOS's
+    /usr/bin/python3) when it is new enough, then the others newest first; last a version
+    request, so uv downloads a Python when none is installed."""
     try:
-        with open(exe, encoding='utf-8') as f:
-            python = f.readline()[2:].split()[0]
-        fix_dir = os.path.expanduser('~/.cache/defuddle/marker')
-        os.makedirs(fix_dir, exist_ok=True)
-        with open(os.path.join(fix_dir, 'defuddle_marker_fix.py'), 'w', encoding='utf-8', newline='\n') as f:
-            f.write(_MARKER_JSON_FIX)
-    except (OSError, TypeError, IndexError):
-        return [exe, *args]
+        r = subprocess.run(['uv', 'python', 'list', '--only-installed', '--output-format', 'json'],
+                           capture_output=True, text=True, encoding='utf-8', timeout=60)
+        found = json.loads(r.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        found = []
+    ok, seen = [], set()
+    for p in found:
+        v = p.get('version_parts') or {}
+        version = (v.get('major', 0), v.get('minor', 0), v.get('patch', 0))
+        if (p.get('implementation') == 'cpython' and p.get('variant') == 'default' and p.get('path')
+                and version[:2] >= MARKER_MIN_PYTHON and version not in seen):
+            seen.add(version)
+            ok.append((not p['path'].startswith('/usr/bin/'), tuple(-x for x in version), p['path']))
+    return [path for *_, path in sorted(ok)] + ['>=%d.%d' % MARKER_MIN_PYTHON]
+
+
+def _marker_python():
+    """The python of marker's environment, built by uv on the first Python that works (see
+    _marker_pythons; marker and its models' code must import, so a package without wheels for a
+    Python, or one that breaks on it, moves on to the next); without uv, the pipx install's
+    (marker_single's first line). None when neither works. Found once per run."""
+    if _MARKER_PYTHON:
+        return _MARKER_PYTHON[0]
+    python = None
+    if shutil.which('uv'):
+        import threading
+        for want in _marker_pythons():
+            done = threading.Event()
+            threading.Thread(target=lambda: done.wait(10) or print(
+                'marker: setting up its packages through uv (the first time downloads about 2 GB)...',
+                file=sys.stderr, flush=True), daemon=True).start()
+            try:
+                cmd = ['uv', 'run', '--no-project', '--quiet', *[x for pkg in MARKER_PACKAGES for x in ('--with', pkg)],
+                       '--python', want, 'python', '-c', 'import marker.models, marker.scripts.convert_single as m; print(m.__file__)']
+                r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', timeout=3600)
+            except (OSError, subprocess.SubprocessError) as e:
+                r = subprocess.CompletedProcess([], 1, '', str(e))
+            done.set()
+            if r.returncode == 0 and (python := _marker_env_python(r.stdout.strip())):
+                break
+            why = ([l for l in r.stderr.splitlines() if l.strip()] or ['no message'])[-1]
+            print(f'marker: no environment with Python {want} ({why})', file=sys.stderr)
+    if python is None and (exe := shutil.which('marker_single')):
+        try:
+            with open(exe, encoding='utf-8') as f:
+                first = f.readline()[2:].split()[0]
+            python = first if os.path.exists(first) else None
+        except (OSError, IndexError):
+            pass
+    _MARKER_PYTHON.append(python)
+    return python
+
+
+def _marker_env_python(path):
+    """The python of the environment marker is installed in, from marker's convert_single.py:
+    uv's cached environment with the packages (uv run's own environment is a temporary one,
+    deleted when it exits). None when it isn't there."""
+    site = os.path.dirname(os.path.dirname(os.path.dirname(path)))   # …/site-packages
+    if os.name == 'nt':   # env\Lib\site-packages, env\Scripts\python.exe
+        python = os.path.join(os.path.dirname(os.path.dirname(site)), 'Scripts', 'python.exe')
+    else:                 # env/lib/python3.x/site-packages, env/bin/python
+        python = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(site))), 'bin', 'python')
+    return python if path and os.path.exists(python) else None
+
+
+def _marker_cmd(python, args):
+    """marker_single's command on that python, with the JSON repair above loaded first."""
+    fix_dir = os.path.expanduser('~/.cache/defuddle/marker')
+    os.makedirs(fix_dir, exist_ok=True)
+    with open(os.path.join(fix_dir, 'defuddle_marker_fix.py'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(_MARKER_JSON_FIX)
     boot = (f'import sys; sys.path.insert(0, {fix_dir!r}); import defuddle_marker_fix; '
             'from marker.scripts.convert_single import convert_single_cli; '
             'sys.argv[0] = "marker_single"; sys.exit(convert_single_cli())')
@@ -481,7 +562,7 @@ def _convert_with_processor(_try_local, _try_datalab):
     elif PDF_PROCESSOR == 'datalab':
         result = _try_datalab()
     elif PDF_PROCESSOR == 'local_first':
-        if not shutil.which('marker_single'):
+        if not _marker_available():
             print('Local marker not installed — using Datalab...', file=sys.stderr)
             return _try_datalab()
         result = _try_local()

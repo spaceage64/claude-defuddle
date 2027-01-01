@@ -39,7 +39,7 @@ KEEP_PDF = False                 # also save the original PDF next to the note
 ENABLE_PDF_COMPRESSION = True    # make that saved PDF smaller (needs uv)
 OCR_PDF = False                  # make scanned PDFs searchable (needs: brew install tesseract uv)
 # How PDFs are turned into text:
-#   'local_first'   — on your computer with marker (pipx install marker-pdf),
+#   'local_first'   — on your computer with marker (through uv, or pipx install marker-pdf),
 #                     or Datalab when marker isn't installed; when marker fails
 #                     or loses part of the PDF, defuddle stops and says so
 #                     instead of paying for Datalab

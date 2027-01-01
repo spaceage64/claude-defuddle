@@ -59,7 +59,7 @@ Claude reads the clean version and asks whether to save it. Tell it a folder nam
 ## Optional
 
 - `brew install ffmpeg` — save YouTube videos locally
-- `pipx install marker-pdf` — convert PDFs locally (otherwise the [Datalab](https://datalab.to) API)
+- `brew install uv` — converts PDFs locally with marker, set up by uv on any Python 3.10 or newer the first time (about 2 GB; without uv, `pipx install marker-pdf` or the [Datalab](https://datalab.to) API)
 - `brew install uv pngquant jpegoptim` — smaller images and PDFs
 - `brew install uv` — mimics your browser (and Chrome) to load pages
 - `CONTACT_NAME` and `CONTACT_EMAIL` in `settings.py` (or your keys file) — for sites that only answer scripts that say who they are, like the SEC; Crossref and OpenAlex also answer faster with an email
