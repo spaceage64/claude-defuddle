@@ -240,23 +240,28 @@ def _marker_python():
         return _MARKER_PYTHON[0]
     python = None
     if shutil.which('uv'):
-        import threading
-        for want in _marker_pythons():
-            done = threading.Event()
-            threading.Thread(target=lambda: done.wait(10) or print(
-                'marker: setting up its packages through uv (the first time downloads about 2 GB)...',
-                file=sys.stderr, flush=True), daemon=True).start()
-            try:
-                cmd = ['uv', 'run', '--no-project', '--quiet', *[x for pkg in MARKER_PACKAGES for x in ('--with', pkg)],
-                       '--python', want, 'python', '-c', 'import marker.models, marker.scripts.convert_single as m; print(m.__file__)']
-                r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', timeout=3600)
-            except (OSError, subprocess.SubprocessError) as e:
-                r = subprocess.CompletedProcess([], 1, '', str(e))
-            done.set()
-            if r.returncode == 0 and (python := _marker_env_python(r.stdout.strip())):
+        pythons = _marker_pythons()
+        # first from what uv already has (no network, quick, silent); only when that fails does uv
+        # download, and then it is said, once
+        for online in (False, True):
+            if online:
+                print('marker: setting up its packages through uv (the first time downloads about 2 GB)...',
+                      file=sys.stderr, flush=True)
+            for want in pythons:
+                try:
+                    cmd = ['uv', 'run', '--no-project', '--quiet', *([] if online else ['--offline']),
+                           *[x for pkg in MARKER_PACKAGES for x in ('--with', pkg)], '--python', want,
+                           'python', '-c', 'import marker.models, marker.scripts.convert_single as m; print(m.__file__)']
+                    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', timeout=3600)
+                except (OSError, subprocess.SubprocessError) as e:
+                    r = subprocess.CompletedProcess([], 1, '', str(e))
+                if r.returncode == 0 and (python := _marker_env_python(r.stdout.strip())):
+                    break
+                if online:
+                    why = ([l for l in r.stderr.splitlines() if l.strip()] or ['no message'])[-1]
+                    print(f'marker: no environment with Python {want} ({why})', file=sys.stderr)
+            if python:
                 break
-            why = ([l for l in r.stderr.splitlines() if l.strip()] or ['no message'])[-1]
-            print(f'marker: no environment with Python {want} ({why})', file=sys.stderr)
     if python is None and (exe := shutil.which('marker_single')):
         try:
             with open(exe, encoding='utf-8') as f:

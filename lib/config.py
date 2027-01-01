@@ -62,3 +62,7 @@ CRAWLER_AGENT = 'defuddle/1.0' + (f' (mailto:{CONTACT_EMAIL})' if CONTACT_EMAIL 
 AI_API_KEY = {'gemini': GEMINI_API_KEY, 'openai': OPENAI_API_KEY}.get(AI_LLM, '')
 # Tests (and a user in a hurry) can cap the wait for the user's browser or app: DEFUDDLE_BROWSER_WAIT
 BROWSER_WAIT = int(os.environ.get('DEFUDDLE_BROWSER_WAIT') or BROWSER_WAIT)
+# The longest an app (Podcasts, Spotify) is waited for while it loads something in the background, in
+# seconds: every step goes on as soon as what it waits for is there, so this counts only when it never
+# comes (tests shorten it: DEFUDDLE_APP_WAIT)
+APP_WAIT = int(os.environ.get('DEFUDDLE_APP_WAIT') or 30)

@@ -2,7 +2,7 @@
 (in Safari's cache or the Spotify app's, macOS), else a page they saved from their browser."""
 
 import base64, glob, gzip, html, json, os, re, subprocess, sys, time, zlib
-from lib import jobs, llm, notes, vault, yt
+from lib import jobs, llm, notes, programs, vault, yt
 from lib.web import compiled, handoff, http, safari
 
 
@@ -327,6 +327,55 @@ def _has_transcript(url, since):
 SPOTIFY_APPS = ['/Applications/Spotify.app', '~/Applications/Spotify.app']
 
 
+# ── The Spotify app loads a transcript ────────────────────────────────────────
+
+def _app(mode, *args, timeout=60):
+    """Run helpers/spotify_transcript.js in mode: its output, or None when it fails (no permission
+    to control the app: System Settings > Privacy & Security > Accessibility)."""
+    try:
+        r = subprocess.run(['osascript', '-l', 'JavaScript', programs.helper('spotify_transcript.js'), mode, *args],
+                           capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.rstrip('\n') if r.returncode == 0 else None
+
+
+def load_in_app(url):
+    """The episode's transcript, loaded by the Spotify app while it stays out of the way (macOS): the
+    episode opened (Spotify comes to the front by itself, and is sent back the moment its page has
+    the Transcript tab: Chromium builds the page's tree only while it is shown), the tab pressed
+    with Spotify hidden or behind, the transcript waited for in its cache; then the app put back:
+    Back to the user's page (pressed once: only the episode's page was opened), or quit when it
+    wasn't running. (whether the transcript came, why not: 'none' (the episode's page has no
+    Transcript tab), 'failed' (Spotify can't be controlled, or it never came))."""
+    from lib.config import APP_WAIT
+    state = _app('state', timeout=30)
+    if state is None:
+        return False, 'failed'
+    running, hidden, front, before = (state.split('\n') + [''] * 4)[:4]
+    running, hidden = running == 'true', hidden == 'true'
+    # the episode's title: its page may be the one Spotify shows already (a link copied from there)
+    title = (episode_details(url) or {}).get('title', '')
+    print('Loading its transcript in the Spotify app (it shows for a moment)...', file=sys.stderr, flush=True)
+    start = time.time()
+    link = 'spotify:episode:' + _EPISODE.match(url).group(1)
+    opened = (_app('open', link, 'true' if hidden or not running else 'false', front or '0', str(APP_WAIT),
+                   before, title, timeout=APP_WAIT + 30) or 'failed').split('\n')
+    found, why = False, 'none' if opened[0] == 'none' else 'failed'
+    if opened[0] in ('pressed', 'selected'):
+        # a tab that was open already fetches nothing new: then the transcript it fetched before
+        since, end = start - 5 if opened[0] == 'pressed' else 0, time.time() + APP_WAIT
+        while not (found := _has_transcript(url, since)) and time.time() < end:
+            time.sleep(0.25)
+    # Back only over a page this opened: not when Spotify showed the episode already
+    if running and opened[0] in ('pressed', 'selected', 'none') and len(opened) > 1 and opened[1] != before:
+        _app('back', opened[1], str(APP_WAIT), timeout=APP_WAIT + 30)
+    _app('release')
+    if not running:
+        _app('quit')
+    return found, None if found else why
+
+
 def save_spotify(url, args):
     """A Spotify episode link. Spotify shows a transcript only when its Transcript tab is opened, in
     the app or the logged-in web player: one that was opened already is read from the cache (macOS);
@@ -342,6 +391,14 @@ def save_spotify(url, args):
     home, folder = os.path.expanduser('~'), vault.downloads_dir()
     shown = '~' + folder[len(home):] if folder.startswith(home + os.sep) else folder
     before = None if app else handoff._site_tabs(url)
+    if app:
+        found, why = load_in_app(url)
+        if found:
+            print('The transcript has loaded: reading it...', file=sys.stderr, flush=True)
+            return save_spotify_page(None, None, url, args)
+        if why == 'none':
+            print('Its page in the Spotify app shows no Transcript: this episode seems to have none.', file=sys.stderr)
+            return
     start = time.time()
     if app:
         subprocess.run(['open', 'spotify:episode:' + _EPISODE.match(url).group(1)], capture_output=True)
