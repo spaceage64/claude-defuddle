@@ -43,8 +43,15 @@ def method_field(method):
 def description_md(text):
     """A podcast episode's HTML description as Markdown: paragraphs, lists, links."""
     text = re.sub(r'\s*<br\s*/?>\s*', '\n', text)
-    text = re.sub(r'<a\b[^>]*href="([^"]*)"[^>]*>(.*?)</a>', lambda m: f'[{m.group(2)}]({html.unescape(m.group(1))})',
-                  text, flags=re.S)
+
+    def link(m):
+        # spaces and line breaks at the ends of a link's text go outside it ('<a …>Instagram<br /></a>'),
+        # a link without text is dropped
+        t = m.group(2)
+        lead, trail, inner = t[:len(t) - len(t.lstrip())], t[len(t.rstrip()):], t.strip()
+        return lead + (f'[{inner}]({html.unescape(m.group(1))})' if inner else '') + trail
+
+    text = re.sub(r'<a\b[^>]*href="([^"]*)"[^>]*>(.*?)</a>', link, text, flags=re.S)
 
     def items(m):
         mark = iter(f'{n}.' for n in range(1, 1000)) if m.group(1) == 'ol' else None
